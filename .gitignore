@@ -1,0 +1,17 @@
+.env
+user_data/config.private.json
+user_data/*.sqlite*
+user_data/logs/
+user_data/data/
+user_data/backtest_results/
+user_data/hyperopt_results/
+user_data/intel/*
+!user_data/intel/pairlist.json
+!user_data/intel/pairlist_futures.json
+user_data/strategies/*.json
+__pycache__/
+.pytest_cache/
+backups/
+user_data/config.futures.private.json
+setup.log
+crypto-bot.zip
