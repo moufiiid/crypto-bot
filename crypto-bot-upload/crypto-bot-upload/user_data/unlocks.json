@@ -1,0 +1,6 @@
+{
+  "_help": "Manual token-unlock calendar. Add big upcoming unlocks (check tokenomist.ai or cryptorank.io/token-unlock weekly). The intel service drops a coin from the whitelist from 14 days before until 1 day after the date. pct_of_supply = unlock size as % of circulating supply.",
+  "unlocks": [
+    {"symbol": "EXAMPLE", "date": "2027-01-15", "pct_of_supply": 3.5, "note": "delete this example row"}
+  ]
+}

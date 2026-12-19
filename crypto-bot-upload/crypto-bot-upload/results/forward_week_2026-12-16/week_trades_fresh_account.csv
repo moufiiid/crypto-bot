@@ -1,0 +1,2 @@
+pair,is_short,open_date,close_date,open_rate,close_rate,amount,stake_amount,initial_stop_loss_abs,stop_loss_abs,profit_ratio,profit_abs,funding_fees,exit_reason
+NEAR/USDT:USDT,True,2026-12-13 00:00:00+00:00,2026-12-15 20:00:00+00:00,2.474,2.368,36.5,90.301,3.711,2.452,0.04151346837474344,3.744959,0.05269199545187499,force_exit

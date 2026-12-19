@@ -1,0 +1,17 @@
+{
+  "dry_run": true,
+  "dry_run_wallet": 500,
+  "exchange": {
+    "ccxt_config": {"urls": {"api": {"public": "https://data-api.binance.vision/api/v3"}},
+                    "options": {"fetchMarkets": {"types": ["spot"]}}},
+    "ccxt_async_config": {"aiohttp_trust_env": true},
+    "pair_whitelist": [
+      "BTC/USDT", "ETH/USDT", "SOL/USDT", "BNB/USDT", "XRP/USDT", "ADA/USDT", "DOGE/USDT",
+      "AVAX/USDT", "LINK/USDT", "DOT/USDT", "LTC/USDT", "TRX/USDT", "NEAR/USDT", "ATOM/USDT",
+      "UNI/USDT", "AAVE/USDT", "SUI/USDT", "APT/USDT", "ARB/USDT", "OP/USDT", "INJ/USDT",
+      "FIL/USDT", "BCH/USDT", "HBAR/USDT"
+    ]
+  },
+  "pairlists": [{"method": "StaticPairList"}],
+  "telegram": {"enabled": false}
+}

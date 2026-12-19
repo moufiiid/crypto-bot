@@ -1,0 +1,70 @@
+# Containers:
+#   intel             - news + fundamentals service, writes user_data/intel/*.json (always on)
+#   freqtrade         - SPOT bot, long only          (profile "spot")
+#   freqtrade-futures - FUTURES bot, long + short    (profile "futures")
+# Choose bots in .env:  COMPOSE_PROFILES=futures   |  spot  |  spot,futures
+# All restart automatically after a crash or a server reboot (restart: unless-stopped).
+# STAGE comes from the .env file: dry | tiny | full   (see README, step 9)
+services:
+  intel:
+    build: .
+    image: hybrid-spot-bot:2026.11
+    container_name: intel
+    restart: unless-stopped
+    working_dir: /freqtrade
+    entrypoint: ["python", "-m", "intel.run", "--user-data", "/freqtrade/user_data"]
+    volumes:
+      - "./user_data:/freqtrade/user_data"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import json,sys,datetime as d; h=json.load(open('/freqtrade/user_data/intel/heartbeat.json')); age=(d.datetime.now(d.timezone.utc)-d.datetime.fromisoformat(h['at'].replace('Z','+00:00'))).total_seconds(); sys.exit(0 if age<1800 else 1)"]
+      interval: 5m
+      timeout: 20s
+      start_period: 5m
+      retries: 3
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+
+  freqtrade:
+    profiles: ["spot"]
+    build: .
+    image: hybrid-spot-bot:2026.11
+    container_name: freqtrade
+    restart: unless-stopped
+    depends_on:
+      - intel
+    volumes:
+      - "./user_data:/freqtrade/user_data"
+    command: >
+      trade
+      --logfile /freqtrade/user_data/logs/freqtrade.log
+      --config /freqtrade/user_data/config.json
+      --config /freqtrade/user_data/config.private.json
+      --config /freqtrade/user_data/config.stage-${STAGE:-dry}.json
+      --strategy HybridSpotStrategy
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+
+  freqtrade-futures:
+    profiles: ["futures"]
+    build: .
+    image: hybrid-spot-bot:2026.11
+    container_name: freqtrade-futures
+    restart: unless-stopped
+    depends_on:
+      - intel
+    volumes:
+      - "./user_data:/freqtrade/user_data"
+    command: >
+      trade
+      --logfile /freqtrade/user_data/logs/freqtrade-futures.log
+      --db-url sqlite:////freqtrade/user_data/tradesv3.futures${FUT_DB_SUFFIX-.dryrun}.sqlite
+      --config /freqtrade/user_data/config.futures.json
+      --config /freqtrade/user_data/config.private.json
+      --config /freqtrade/user_data/config.futures.private.json
+      --config /freqtrade/user_data/config.stage-${STAGE:-dry}.json
+      --strategy TrendFuturesStrategy
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}

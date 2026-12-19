@@ -1,0 +1,15 @@
+{
+  "exchange": {
+    "key": "PASTE_BINANCE_API_KEY_HERE",
+    "secret": "PASTE_BINANCE_API_SECRET_HERE"
+  },
+  "telegram": {
+    "enabled": true,
+    "token": "PASTE_TELEGRAM_BOT_TOKEN_HERE",
+    "chat_id": "PASTE_YOUR_TELEGRAM_CHAT_ID_HERE"
+  },
+  "intel": {
+    "cryptopanic_token": "",
+    "coingecko_demo_key": ""
+  }
+}

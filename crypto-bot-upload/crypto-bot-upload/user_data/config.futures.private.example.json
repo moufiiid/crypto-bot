@@ -1,0 +1,6 @@
+{
+  "_help": "Only needed if you run BOTH bots at once: Telegram allows one bot program per token, so give the futures bot its own Telegram bot (BotFather /newbot). If you run only the futures bot, leave this file as {} and it uses the token from config.private.json.",
+  "telegram": {
+    "token": "PASTE_SECOND_TELEGRAM_BOT_TOKEN_HERE"
+  }
+}
