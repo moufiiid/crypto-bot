@@ -18,21 +18,21 @@ NOW = datetime(2026, 12, 7, 15, 0, tzinfo=timezone.utc)
 # ---------------------------------------------------------------- sizing / leverage / stops
 def test_margin_size_risk_and_caps():
     f = TrendFuturesStrategy.margin_size
-    assert f(1000, 0.10, 0.02, 0.333, 1, 5, 10_000) == pytest.approx(200)  # 2% / 10% stop
-    assert f(1000, 0.04, 0.02, 0.333, 1, 5, 10_000) == pytest.approx(333)  # capped at 1/3
-    assert f(1000, 0.04, 0.02, 0.333, 1, 5, 150) == 150  # available margin
-    assert f(10, 0.10, 0.02, 0.333, 1, 6, 5) == 0.0  # too small to trade
+    assert f(1000, 0.10, 0.01, 0.1667, 1, 5, 10_000) == pytest.approx(100)  # 1% / 10% stop
+    assert f(1000, 0.04, 0.01, 0.1667, 1, 5, 10_000) == pytest.approx(166.7)  # capped at 1/6
+    assert f(1000, 0.04, 0.01, 0.1667, 1, 5, 150) == 150  # available margin
+    assert f(100, 0.20, 0.01, 0.1667, 1, 8, 100) == 8  # rounded up to Binance's minimum order
+    assert f(500, 0.10, 0.01, 0.1667, 1, 105, 500) == 0.0  # BTC minimum would break the 1/6 cap -> skip
 
 
-def test_stop_price_long_and_short_trail_and_never_loosen():
-    sp = TrendFuturesStrategy.stop_price
-    # long: entry stop 90, best 120, ATR 5 -> trail at 105
-    assert sp(False, 90, 120, 5, 3) == 105
-    assert sp(False, 90, 100, 5, 3) == 90  # trail (85) below initial stop -> keep 90
-    # short: entry stop 110, best (lowest) 80, ATR 5 -> trail at 95
-    assert sp(True, 110, 80, 5, 3) == 95
-    assert sp(True, 110, 100, 5, 3) == 110
-    assert sp(True, 110, 80, 0, 3) == 110  # no ATR -> initial stop
+def test_trail_stop_moves_only_with_closes_and_never_loosens():
+    f, S = TrendFuturesStrategy.trail_stop, pd.Series
+    assert f(False, 90, 100, S([], dtype=float), S([], dtype=float), 5) == 90
+    assert f(False, 90, 100, S([101.0]), S([2.0]), 5) == 91
+    assert f(False, 90, 100, S([120.0, 95.0]), S([2.0, 9.0]), 5) == 110  # ATR jump does not loosen it
+    assert f(False, 90, 100, S([95.0]), S([5.0]), 5) == 90  # initial stop is the floor
+    assert f(True, 110, 100, S([80.0, 99.0]), S([2.0, 9.0]), 5) == 90
+    assert f(True, 110, 100, S([105.0]), S([5.0]), 5) == 110
 
 
 class FakeDP:
@@ -73,10 +73,10 @@ def strat(tmp_path, monkeypatch):
 
 
 def test_leverage_is_capped(strat):
-    # config asks 5x, strategy ceiling is 3x, exchange allows 20x -> 3x
-    assert strat.leverage("SOL/USDT:USDT", NOW, 1, 1, 20, None, "long") == 3.0
-    # exchange only allows 2x -> 2x
-    assert strat.leverage("SOL/USDT:USDT", NOW, 1, 1, 2, None, "short") == 2.0
+    # config asks 5x, strategy ceiling is 2x, exchange allows 20x -> 2x
+    assert strat.leverage("SOL/USDT:USDT", NOW, 1, 1, 20, None, "long") == 2.0
+    # exchange only allows 1.5x -> 1.5x
+    assert strat.leverage("SOL/USDT:USDT", NOW, 1, 1, 1.5, None, "short") == 1.5
     strat.fs["leverage"] = 1
     assert strat.leverage("SOL/USDT:USDT", NOW, 1, 1, 20, None, "long") == 1.0
 
@@ -115,7 +115,8 @@ def test_global_news_blocks_both_sides(strat):
     assert confirm(strat, "ETH/USDT:USDT", "short") is False
 
 
-def test_news_exits_by_side(strat):
+def test_news_exits_by_side(strat, monkeypatch):
+    monkeypatch.setattr(strat, 'current_stop', lambda pair, t: 1e9 if t.is_short else 0.0)
     write_news(strat, [hl("SOL exploited", ["SOL"], -7, severe=True),
                        hl("LINK ETF approved", ["LINK"], 4), hl("LINK listed", ["LINK"], 3)])
     long_t, short_t = SimpleNamespace(is_short=False), SimpleNamespace(is_short=True)
@@ -170,18 +171,42 @@ def _analyze(strat, coin_dir, btc_up):
     return strat.analyze_ticker(coin, {"pair": pair})
 
 
-def test_breakout_long_only_in_btc_bull(strat):
-    df = _analyze(strat, +1, btc_up=True)
-    assert df["enter_long"].iat[-1] == 1 and df["enter_tag"].iat[-1] == "trend_long"
+def test_breakouts_both_ways(strat):
     df = _analyze(strat, +1, btc_up=False)
-    assert df["enter_long"].iat[-1] != 1  # BTC bear market -> no longs
+    assert df["enter_long"].iat[-1] == 1 and df["enter_tag"].iat[-1] == "breakout_long"
+    df = _analyze(strat, -1, btc_up=True)
+    assert df["enter_short"].iat[-1] == 1 and df["enter_tag"].iat[-1] == "breakout_short"
 
 
-def test_breakdown_short_in_any_btc_regime(strat):
-    for btc_up in (False, True):  # tested design: shorts are not filtered by BTC's trend
-        df = _analyze(strat, -1, btc_up=btc_up)
-        assert df["enter_short"].iat[-1] == 1 and df["enter_tag"].iat[-1] == "trend_short"
-        assert df["enter_long"].iat[-1] != 1
+def test_backtest_only_trades_coins_established_at_the_time(strat, tmp_path):
+    coin = _coin_4h(+1)
+    last = coin["date"].iat[-1]
+    f = tmp_path / "universe_history.json"
+    f.write_text(json.dumps({"2025-01-01": ["ALT"], f"{last - pd.Timedelta(days=3):%Y-%m-%d}": ["BTC"]}))
+    assert _analyze(strat, +1, btc_up=True)["enter_long"].iat[-1] != 1  # ALT had dropped out
+    f.write_text(json.dumps({"2025-01-01": ["BTC"], f"{last - pd.Timedelta(days=3):%Y-%m-%d}": ["ALT"]}))
+    df = _analyze(strat, +1, btc_up=True)
+    assert df["enter_long"].iat[-1] == 1 and not (df["enter_long"].iloc[:-24] == 1).any()
+
+
+class _Trade(SimpleNamespace):
+    def get_custom_data(self, key):
+        return self.data.get(key)
+
+    def set_custom_data(self, key, value):
+        self.data[key] = value
+
+
+def test_stop_beyond_price_closes_trade(strat, monkeypatch):
+    """ATR shrinks -> stop lands above the price of a long: must exit, not be ignored."""
+    dates = pd.date_range("2026-12-01", periods=4, freq="4h", tz="UTC")
+    df = pd.DataFrame({"date": dates, "close": [100.0, 120, 110, 109], "atr": [3.0, 3, 3, 1], "stop_dist": 0.15})
+    strat.dp.get_analyzed_dataframe = lambda pair, tf: (df, None)
+    t = _Trade(is_short=False, open_rate=100.0, open_date_utc=dates[1].to_pydatetime() + timedelta(seconds=9),
+               leverage=1.0, data={"init_stop": 85.0})
+    assert strat.current_stop("SOL/USDT:USDT", t) == 115.0  # 120 - 5*1
+    assert strat.custom_exit("SOL/USDT:USDT", t, NOW, 109.0, 0.09) == "trail_close"
+    assert strat.custom_exit("SOL/USDT:USDT", t, NOW, 116.0, 0.16) is None
 
 
 def test_no_lookahead_in_signals(strat):
@@ -190,7 +215,7 @@ def test_no_lookahead_in_signals(strat):
     coin = _coin_4h(-1)
     for cut in (250, 330):
         part = strat.analyze_ticker(coin.iloc[:cut].copy(), {"pair": "ALT/USDT:USDT"})
-        for col in ("enter_long", "enter_short", "exit_long", "exit_short"):
+        for col in ("enter_long", "enter_short", "stop_dist"):
             a = part[col].fillna(0).to_numpy()
             b = full[col].iloc[:cut].fillna(0).to_numpy()
             assert (a == b).all(), col

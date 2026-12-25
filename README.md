@@ -4,15 +4,16 @@ Two fully automated bots that share one news/fundamentals service. They run on a
 server and are controlled from your phone via Telegram. They run on their own with no AI in the loop,
 so they cost nothing per decision.
 
-| Bot | Market | Direction | 2-year backtest (Dec 2024 – Dec 2026) | Recommended |
+| Bot | Market | Direction | Backtest | Recommended |
 |---|---|---|---|---|
-| **TrendFuturesStrategy** | Binance USDⓈ-M **futures**, isolated margin, **1× leverage** | **long + short** | **+38% to +80%** (median +44%) in Freqtrade's own engine, profitable in both test years, max drawdown ~20% | **yes** |
-| HybridSpotStrategy | Binance **spot** | long only | −41% (coins −70%) | only if you can't use futures |
+| **TrendFuturesStrategy v2** | Binance USDⓈ-M **futures**, isolated margin, **1× leverage** | **long + short** | **+100% over 4 years** (Dec 2022 – Dec 2026), max drawdown 20%; **+21%** on a separate 2021–22 test period | **yes, after paper trading** |
+| HybridSpotStrategy | Binance **spot** | long only | −41% over 2 years (coins −70%) | no |
 
-> ⚠️ **No strategy is profitable in every market.** The futures bot made money in both test years,
-> but the result swings a lot with small changes (start date, fills), and it had losing stretches of
-> −10% to −20%. Read section 10
-> ("Futures bot") and section 2 before you put money in. Only trade money you can afford to lose.
+> ⚠️ **No strategy is profitable in every market, and this one isn't either.** It did well in strong up and down
+> trends. In sideways markets it roughly breaks even: 2025 made +1.7%, and it once went 499 days without a new
+> high. Read section 10 before you put money in, and only trade money you can afford to lose.
+>
+> **Updating from the December 7–16 version?** That version loses money on a realistic coin list. Update it (section 4).
 
 **Choosing bots:** in `.env`, set `COMPOSE_PROFILES=futures` (default), `spot`, or `spot,futures`.
 
@@ -153,15 +154,23 @@ Re-run `scripts/backtest.sh` every few months and ask for a review.
 
 ## 4. Step-by-step setup (≈ 45 minutes)
 
+### Already installed? Update like this
+1. If the bot trades **real money**, send `/forceexit all` in Telegram and wait until `/status` shows no open trades. (The updater refuses to run while real positions are open.)
+2. Log in to the server and run:
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/moufiiid/crypto-bot/main/scripts/install.sh | sudo bash
+   ```
+3. Press Enter to keep your Telegram and Binance keys. The bot restarts in **paper mode** with the new version.
+
 ### Easy way (recommended): the setup assistant
 You only do the parts that need *you*: accounts, money and keys. One command does everything else.
 1. **Create a server:** Hetzner → New server → **Ubuntu 24.04**, location **Germany or Finland**, type CX22. Hetzner emails you the root password.
 2. **Log in:** on Windows, open *PowerShell*; on Mac, open *Terminal*. Type `ssh root@YOUR_SERVER_IP` and enter the password.
 3. **Paste this one line** (right-click pastes in PowerShell) and press Enter:
    ```bash
-   curl -fsSL https://raw.githubusercontent.com/moufiiid/crypto-bot/main/scripts/install.sh | bash
+   curl -fsSL https://raw.githubusercontent.com/moufiiid/crypto-bot/main/scripts/install.sh | sudo bash
    ```
-4. **Answer its questions.** It walks you through creating the Telegram bot and the Binance key, and checks the key is safe (it refuses keys with withdrawals enabled). It then verifies the strategy with a 2-year backtest and starts paper trading. Your keys are typed only on the server, hidden as you type.
+4. **Answer its questions.** It walks you through creating the Telegram bot and the Binance key, and checks the key is safe (it refuses keys with withdrawals enabled). It then verifies the strategy with a 4-year backtest and starts paper trading. Your keys are typed only on the server, hidden as you type.
 
 You can run the assistant again any time with `sudo bash /opt/crypto-bot/scripts/wizard.sh`. The manual steps below do the same thing by hand.
 
@@ -249,8 +258,8 @@ nano .env        # COMPOSE_PROFILES=futures  (or spot, or spot,futures)
 ```
 | Stage | Command | What happens | How long |
 |---|---|---|---|
-| **A. Plumbing check** | `bash scripts/stage.sh dry` | Fake money with real prices. Checks that Telegram, the intel feeds and the whitelist work. | 30–60 minutes |
-| **B. Tiny live** | `bash scripts/stage.sh tiny` | **Real orders**, but the bot uses at most **40 USDT**. Checks real fills and stop orders on Binance. | 24 hours |
+| **A. Plumbing check** | `bash scripts/stage.sh dry` | Fake money with real prices. Checks that Telegram, the intel feeds and the coin list work, and shows you how the bot behaves. | 1–2 weeks |
+| **B. Tiny live** | `bash scripts/stage.sh tiny` | **Real orders**, but the bot uses at most **100 USDT**. Checks real fills and stop orders on Binance. | 2–4 weeks |
 | **C. Full size** | `bash scripts/stage.sh full` | Real orders with the whole USDT balance (type `YES` to confirm). | — |
 
 During **A**, check with `bash scripts/status.sh`. You should see `intel` as *healthy*, a list of
@@ -259,7 +268,7 @@ send you a startup message, and `/status` should answer.
 
 During **B**, in the Binance app under *Orders → Open orders* (Spot or Futures), you should see a
 **Stop** order for each open trade. That is the on-exchange stop protecting you even if the server dies.
-Either bot may make zero trades in 24h; the futures bot trades 4h candles and averages about one trade every 1–2 days. That's normal.
+Either bot may make zero trades in 24h; the futures bot trades 4h candles and averages about one trade every 3 days. That's normal.
 Use `/daily` and `/status` on Telegram to watch it.
 
 ### Step 10: daily backup (optional, recommended)
@@ -298,7 +307,7 @@ your funds stay put, and existing stop orders remain on Binance.
   and add big unlocks for your whitelist coins to `user_data/unlocks.json`. The coin is removed
   from trading 14 days before the unlock. (There is no free unlock API any more. DefiLlama's became paid.)
 * **Why was coin X skipped?** `jq .coins user_data/intel/fundamentals_report.json`
-* **Update the code:** copy the new files over, then `docker compose up -d --build`.
+* **Update the code:** run the one-line installer again (section 4).
 * **Stop everything:** `docker compose down` (stop orders on Binance stay; cancel them in the app if you want).
 * **Auto-restart:** both containers restart after a crash (`restart: unless-stopped`), and Docker
   starts on boot, so a server reboot brings the bot back by itself.
@@ -354,7 +363,7 @@ Keyword rules live in `intel/keywords.py`. Each rule is a readable regex plus a 
 | `Position side does not match` / multi-asset errors | Binance → Futures → ⚙ Preferences: **Position Mode = One-way**, **Multi-Assets Mode = off** |
 | One of the two bots ignores Telegram commands | both bots use the same Telegram token. Each bot needs its own (`config.futures.private.json`) |
 | Futures bot: `Insufficient balance` | move USDT from the Spot wallet to the USDⓈ-M Futures wallet |
-| No trades for days | normal when BTC is below its daily EMA50 or the market is weak. Check the log for `breadth` / the BTC trend |
+| No trades for days | normal. Spot bot: BTC is below its daily EMA50 or the market is weak. Check the log for `breadth` / the BTC trend |
 
 ---
 
@@ -382,11 +391,14 @@ crypto-bot/
 │   ├── config.stage-{dry,tiny,full}.json
 │   ├── config.backtest.json    backtest overlay (static 24-coin list)
 │   ├── unlocks.json            manual token-unlock calendar
-│   └── intel/pairlist.json, pairlist_futures.json   bootstrap whitelists (overwritten daily)
+│   ├── universe_history.json  the top-10 established coins at each date (backtests only)
+│   ├── seed/                  first coin lists, used until intel has made fresh ones
+│   └── intel/                 written by the bot: coin lists, news state
 ├── results/                    final backtest exports + full text report
-│   └── forward_week_2026-12-16/  forward-week test + Freqtrade-engine re-check (REPORT.md + CSVs)
-├── scripts/                    setup_server, stage, status, backtest, backtest_futures, backup
-└── tests/                      pytest suite (news, coins, fundamentals, both strategies)
+│   ├── v2_2026-12-25/         4-year test of the current futures bot (REPORT.md + every trade)
+│   └── forward_week_2026-12-16/  older test of v1 (superseded)
+├── scripts/                    install, wizard, setup_server, stage, status, backtest, backtest_futures, backup
+└── tests/                      pytest suite (news, coins, fundamentals, both strategies, installer)
 ```
 Run the tests (on any machine with Python + freqtrade installed): `python -m pytest tests -q`
 
@@ -396,75 +408,54 @@ Run the tests (on any machine with Python + freqtrade installed): `python -m pyt
 
 You asked for a system that can also **short** and that holds up in any market cycle. Spot trading on Binance cannot short. So this second bot trades **Binance USDⓈ-M perpetual futures** with isolated margin. It can buy (long) in uptrends and sell short in downtrends. It is the bot I recommend.
 
-### How it works
-* **Timeframe:** 4-hour candles. It averages about 1 trade every 1–2 days across the whole coin list.
-* **Long:** the price closes above its 60-candle high, *and* it is above a rising EMA100, *and* BTC's daily close is above its daily EMA50 (a bull regime).
-* **Short:** the price closes below its 60-candle low, *and* it is below a falling EMA100. This works in any BTC regime: breakdowns in a bull market also paid off in testing.
-* **Volatility filter:** no entries when ATR is more than 3× its normal level, because spikes produce false breakouts.
-* **Exit:** a 30-candle channel in the other direction, *or* the stop. The stop starts 3×ATR from entry (clamped between 2% and 25%). It then trails 3×ATR behind the best price and never loosens. The stop is placed **on the exchange**, so it still works if the server goes down.
-* **Size:** 2% of the account at risk per trade. At most 1/3 of the account goes into one position, with a maximum of 3 positions.
-* **Leverage:** 1x by default. The hard ceiling in code is 3x.
-* **News, per direction:**
-  * bad news blocks or closes **longs** and allows shorts;
-  * strong good news blocks or closes **shorts**;
-  * an exchange-level event (a Binance hack, for example) blocks both sides.
-* **Daily loss limit:** 10%. It pauses both sides until 00:00 UTC.
-* **Coin list:** the same whitelist as the spot bot (fundamentals + delisting filter), written as `pairlist_futures.json`.
+### How it works (v2)
+* **Coins:** the 10 most *established* coins: highest median daily volume over the past year, chosen again every day. Coins with less than a year of history, or that fail the fundamentals filter, are skipped.
+* **Long:** a 4h candle closes above the highest price of the previous 20 days.
+* **Short:** a 4h candle closes below the lowest price of the previous 20 days.
+* **Stop:** 5×ATR from entry (between 2% and 40%), placed **on Binance**. When a 4h candle closes, it moves to 5×ATR behind the best close. It never loosens and never reacts to spikes inside a candle.
+* **Size:** 1% of the account at risk per trade, at most 1/6 of the account in one coin, at most **6 positions** (you first asked for 3; six smaller ones gave better results and a smaller drawdown). Leverage 1x; the hard ceiling in code is 2x.
+* **News:** bad news blocks or closes longs, strong good news blocks or closes shorts, exchange-level bad news blocks both.
+* **Daily loss limit:** 10%. It pauses new trades until 00:00 UTC.
 
-### Results (honest, re-checked 2026-12-16)
-These numbers come from **Freqtrade's own backtesting engine**, run offline on Binance's official futures archive.
-* **Detail candles:** 5-minute candles inside each 4h candle, so the trailing stop is simulated almost the way the live bot moves it (about once a minute).
-* **Costs included:** 0.1% per side (0.05% taker fee + 0.05% slippage) and real funding payments.
-* **Settings:** 500 USDT start, max 3 positions, 2% risk, 1x leverage, the same 24 coins.
-* Full data and analysis: `results/forward_week_2026-12-16/REPORT.md`.
+### Results
+Freqtrade's own engine, the shipped code, 500 USDT start, 0.1% cost per side, real funding. Each date uses the coins that were established *at that date*. Details: `results/v2_2026-12-25/REPORT.md`.
 
-| Test | Result | Profit factor | Max drawdown |
+| Period | Bot | Max drawdown | BTC buy & hold |
 |---|---|---|---|
-| Year 1 (Dec 2024 – Nov 2025) | **+38%** | 1.25 | 16% |
-| Year 2 (Dec 2025 – Dec 2026, holdout) | **+26%** (+13% with 15m detail) | 1.17 | 20% |
-| Both years, 8 different start dates (Dec 1–17, 2024) | **+38% to +80%, median +44%** | 1.13–1.22 | 20–21% |
-| **Forward week Dec 7–15, 2026** (data that did not exist when the bot was built) | **+0.75%** (1 short; BTC −4.6%, coins −5.8%) | | 0% |
+| Dec 2022 – Dec 2023 | +36.6% | −14% | +156% |
+| Dec 2023 – Dec 2024 | +10.1% | −20% | +130% |
+| Dec 2024 – Dec 2025 | +1.7% | −17% | −11% |
+| Dec 2025 – Dec 2026 | +31.2% | −16% | −46% |
+| **All 4 years** | **+100%** | **−20%** | +192% (drawdown −67%) |
+| **Locked test, Apr 2021 – Dec 2022** | **+21%** | −17% | −72% |
 
-For comparison, over the same two years spot coins fell about 70% and BTC fell 52%. In the Dec 1 run, 17 of 25 months were positive. The worst months were −11.5% (Oct 2026) and −9.2% (Apr 2026).
+| Market state (23 quarters, 2021–2026) | Average per quarter | Profitable quarters | Worst quarter |
+|---|---|---|---|
+| Bull (BTC up more than 15%) | +7.4% | 6 of 7 | −0.8% |
+| Bear (BTC down more than 15%) | +5.8% | 4 of 5 | −1.4% |
+| Sideways | +1.2% | 6 of 11 | −7.9% |
 
-**What this means:**
-* **Shorts carry the strategy.** They made money in every run (+184 to +253 USDT on 500). Longs ranged from +5 to +145 USDT.
-* **The result is very sensitive to small changes.** Moving the start date by 2 days changed the 2-year profit from +80% to +45%. Treat +40% over 2 years as a realistic central case, not +80%.
-* **Costs are large:** about 174 USDT of fees and 38 USDT of funding over 2 years on a 500 USDT account.
-* **My earlier figures (+59.1%, year 2 +3.8%) came from my own simplified simulator.** Freqtrade's engine with 5m detail gives a similar 2-year result, a better year 2, and a smaller drawdown. Without detail candles, Freqtrade shows −50% (see the warning below).
-* Expect losing streaks of several weeks, and some losing months in a row.
-* 2x leverage (simulator) roughly doubled profits and drawdowns. **Stay at 1x** until you have months of live results.
+**What to expect:**
+* About **12% a year** (the locked test) is a safer expectation than the 19% a year of the last 4 years, because the design was chosen by looking at those 4 years.
+* Only 40% of trades win, and 17 losses in a row have happened. The profit comes from a few big trends, so don't skip or close trades by hand.
+* Plan for a 20–30% drawdown and for more than a year without a new high.
+* Holding BTC made more over these 4 years, with a 67% drawdown. The bot's advantage is much smaller losses and gains in bear markets.
 
-### What I tried and rejected
-* **Market-neutral rotation** (long the strongest coins, short the weakest): −40% in year 1.
-* **Shorts only, or no BTC filter at all:** both lost money in year 2.
-* **Extra momentum/volume filters:** they looked better on year 1 but scored −17.6% on year 2. That is overfitting, so they were dropped.
-* **Robustness check (simulator):** I tested 8 variations of the shipped design (different channel lengths, EMA lengths and stop distances). All of them were profitable in **both** years. This suggests the result is not a lucky parameter pick.
-* **Entries only at the 4h candle open** (`ignore_buying_expired_candle_after`, tested Dec 2026): it would stop the bot from re-entering old signals after a stop-out during a crash. It was worse in all 8 start-date runs (median +28% vs +44%), so it was not adopted.
-* **The 30-candle channel exit** never triggers in practice: the trailing stop always closes the trade first. It is kept as a harmless backup.
-
-### Disclosure
-During research I found a bug in my simulator: shorts were never filtered by BTC's trend, even though I intended them to be. The numbers above come from that unfiltered version. The version that filters shorts by BTC's trend did worse, so I shipped the logic that was actually tested.
-
-A parity check confirms the shipped strategy matches the simulation: 100% of short signals and 98% of long signals are identical.
-
-In December 2026 I re-ran everything in Freqtrade's own engine (see Results). The simulator had checked the stop *before* moving it up within each 4h candle, which is optimistic. Freqtrade does the opposite, which is pessimistic. With 5-minute detail candles both effects become small. The engine's 2-year median (+44%) is lower than the simulator's +59%, but its drawdown is smaller (about 20% instead of 27%).
+### Why v1 was replaced
+Its result relied on a coin list picked with hindsight. On the coins that were actually popular at each date it lost 37% to 65% over 4 years. The report shows what each change contributed.
 
 ### Risks specific to futures
-* **Liquidation:** at 1x with isolated margin and a stop of at most 25%, a liquidation is practically impossible on a long. On a short it needs a +100% spike. At 3x, a liquidation sits about 33% away. Never raise leverage after a loss.
+* **Liquidation:** at 1x with isolated margin and a stop of at most 40%, a liquidation is practically impossible on a long. On a short it needs a spike of nearly +100%. At 2x, a liquidation sits a little under 50% away. Never raise leverage after a loss.
 * **Funding:** you pay or receive funding every 8 hours. It is included in the backtest, but it can turn sharply against you in euphoric markets.
 * **Availability:** Binance futures are **not available to residents of some countries**. Check this for *your account's* country, not only the server's. If the Futures option never appears in your Binance account, this is the likely reason.
 * **The result is not a guarantee:** no strategy is profitable in every cycle. Sideways, choppy markets are the worst case for trend-following.
 
-### Run the full Freqtrade futures backtest on your server
-I ran Freqtrade's backtest offline on archived data. A **dry run** still has to happen on your server, because this sandbox is geo-blocked from Binance futures. Please run the backtest there too, and then a dry run, before using real money:
+### Run the backtest on your server
 ```bash
-bash scripts/backtest_futures.sh            # Dec 2024 → today
-bash scripts/backtest_futures.sh 20251201-  # holdout year only
+bash scripts/backtest_futures.sh            # last 4 years
+bash scripts/backtest_futures.sh 20241225-  # last 2 years
 ```
-The numbers should be close to the table above. Small differences come from Binance's exact order-size steps.
-
-> ⚠️ The script uses **`--timeframe-detail 5m`**. Without it, Freqtrade assumes every 4h candle reached its high before its low. That moves the trailing stop up and then stops the trade out inside the same candle. The same strategy then shows about **−50%**. That is a simulation artifact, not how the live bot behaves.
+Expect roughly +100% for 4 years. Differences of ±20 points are normal, since one big trade more or less changes the total.
 
 Choose which bots run in `.env`:
 * `COMPOSE_PROFILES=futures`: the futures bot only (recommended).

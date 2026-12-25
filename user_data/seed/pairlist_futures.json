@@ -1,0 +1,17 @@
+{
+ "pairs": [
+  "BTC/USDT:USDT",
+  "ETH/USDT:USDT",
+  "SOL/USDT:USDT",
+  "XRP/USDT:USDT",
+  "ZEC/USDT:USDT",
+  "BNB/USDT:USDT",
+  "DOGE/USDT:USDT",
+  "SUI/USDT:USDT",
+  "TRX/USDT:USDT",
+  "NEAR/USDT:USDT"
+ ],
+ "refresh_period": 3600,
+ "generated_at": null,
+ "source": "bootstrap"
+}

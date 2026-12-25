@@ -73,6 +73,7 @@ def test_failure_writes_fallback_then_keeps_previous(tmp_path, monkeypatch):
         raise ConnectionError("no network")
 
     monkeypatch.setattr(fundamentals, "fetch_inputs", boom)
+    monkeypatch.setattr(fundamentals, "rank_established", lambda c, cfg: ["BTC", "ETH", "SOL", "BNB", "XRP"])
     fundamentals.run_fundamentals(cfg, now=NOW)
     data = json.loads((tmp_path / "pairlist.json").read_text())
     assert data["source"] == "fallback" and "BTC/USDT" in data["pairs"]
@@ -81,6 +82,10 @@ def test_failure_writes_fallback_then_keeps_previous(tmp_path, monkeypatch):
     assert fundamentals.run_fundamentals(cfg, now=NOW) == ["BTC/USDT", "ETH/USDT", "SOL/USDT"]
     # fresh list is not refreshed again within 24h
     assert fundamentals.run_fundamentals(cfg, now=NOW) is None
+    # ...unless the futures list still comes from an older bot version
+    (tmp_path / "pairlist_futures.json").write_text('{"pairs": ["HYPE/USDT:USDT"], "source": "coingecko+binance"}')
+    assert fundamentals.run_fundamentals(cfg, now=NOW)
+    assert json.loads((tmp_path / "pairlist_futures.json").read_text())["pairs"][0] == "BTC/USDT:USDT"
     # a later failure keeps the last good list
     monkeypatch.setattr(fundamentals, "fetch_inputs", boom)
     fundamentals.run_fundamentals(cfg, now=NOW, force=True)
@@ -92,6 +97,7 @@ def test_futures_pairlist_written(tmp_path, monkeypatch):
     cfg["output_dir"] = str(tmp_path)
     cfg["user_data_dir"] = str(tmp_path)
     monkeypatch.setattr(fundamentals, "fetch_inputs", lambda cfg: (MARKETS, SYMBOLS, TICKERS))
+    monkeypatch.setattr(fundamentals, "rank_established", lambda c, cfg: ["BTC", "ETH", "SOL", "BNB", "XRP"])
     fundamentals.run_fundamentals(cfg, now=NOW)
     fut = json.loads((tmp_path / "pairlist_futures.json").read_text())
     assert fut["pairs"][:2] == ["BTC/USDT:USDT", "ETH/USDT:USDT"]
@@ -101,3 +107,23 @@ def test_futures_pairlist_uses_1000x_contracts(tmp_path):
     fundamentals.write_futures_pairlist(tmp_path, ["PEPE/USDT", "BTC/USDT"], None, "test")
     fut = json.loads((tmp_path / "pairlist_futures.json").read_text())
     assert fut["pairs"] == ["1000PEPE/USDT:USDT", "BTC/USDT:USDT"]
+
+
+def test_established_ranking_uses_yearly_median_not_hype(monkeypatch):
+    def klines(sess, url, params, timeout):
+        v = {"BTCUSDT": [900.0] * 366, "OLDUSDT": [50.0] * 366, "HYPEUSDT": [1.0] * 300 + [9999.0] * 66,
+             "NEWUSDT": [5000.0] * 100}[params["symbol"]]
+        return [[0] * 7 + [x] for x in v]
+    monkeypatch.setattr(fundamentals, "_get", klines)
+    cfg = deep_merge(DEFAULTS, {})
+    assert fundamentals.rank_established(["HYPE", "NEW", "OLD", "BTC"], cfg) == ["BTC", "OLD", "HYPE"]
+
+
+def test_futures_list_kept_when_ranking_fails(tmp_path, monkeypatch):
+    cfg = deep_merge(DEFAULTS, {})
+    cfg["output_dir"] = cfg["user_data_dir"] = str(tmp_path)
+    (tmp_path / "pairlist_futures.json").write_text('{"pairs": ["BTC/USDT:USDT"]}')
+    monkeypatch.setattr(fundamentals, "fetch_inputs", lambda cfg: (MARKETS, SYMBOLS, TICKERS))
+    monkeypatch.setattr(fundamentals, "rank_established", lambda c, cfg: 1 / 0)
+    assert fundamentals.run_fundamentals(cfg, now=NOW)
+    assert json.loads((tmp_path / "pairlist_futures.json").read_text())["pairs"] == ["BTC/USDT:USDT"]

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import re
+import statistics
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -139,7 +140,22 @@ def select_pairs(markets: list[dict], binance_symbols: list[dict], tickers: list
     pairs = [f"{s}/{quote}" for _, s in kept[:max_pairs]]
     for _, s in kept[max_pairs:]:
         report[s] = "skip: below top-N by Binance volume"
-    return {"pairs": pairs, "coins": coins_map, "report": report}
+    return {"pairs": pairs, "coins": coins_map, "report": report, "kept": [s for _, s in kept]}
+
+
+def rank_established(coins: list[str], cfg: dict) -> list[str]:
+    """Order coins by their MEDIAN daily Binance volume over the last 365 days (most established first).
+    A short hype cannot buy a place, and coins with less than a year of history are left out."""
+    f, quote = cfg["fundamentals"], cfg.get("stake_currency", "USDT")
+    sess = requests.Session()
+    score: dict[str, float] = {}
+    for c in coins[:int(f.get("futures_candidates", 60))]:
+        rows = _get(sess, f"{cfg['binance_public_api']}/klines",
+                    {"symbol": f"{c}{quote}", "interval": "1d", "limit": 366}, cfg.get("http_timeout", 30))
+        vols = [float(r[7]) for r in rows[:-1]]  # drop today's unfinished candle
+        if len(vols) >= 365:
+            score[c] = statistics.median(vols[-365:])
+    return sorted(score, key=score.get, reverse=True)
 
 
 # Low-priced coins trade on Binance USDT-M futures as contracts of 1000 (or 1,000,000) coins.
@@ -168,7 +184,9 @@ def run_fundamentals(cfg: dict, now: datetime | None = None, force: bool = False
     pl_path = out / "pairlist.json"
     existing = read_json(pl_path, {}) or {}
     last = parse_iso(existing.get("generated_at"))
-    if not force and existing.get("pairs") and last and now - last < timedelta(hours=cfg["fundamentals"]["refresh_hours"]):
+    # a futures list made by an older version (or the bootstrap list) is replaced right away
+    fut_src = str((read_json(out / "pairlist_futures.json", {}) or {}).get("source", ""))
+    if not force and fut_src.startswith("established") and existing.get("pairs") and last and now - last < timedelta(hours=cfg["fundamentals"]["refresh_hours"]):
         return None
     try:
         markets, symbols, tickers = fetch_inputs(cfg)
@@ -190,7 +208,14 @@ def run_fundamentals(cfg: dict, now: datetime | None = None, force: bool = False
         return None
     write_json_atomic(pl_path, {"pairs": res["pairs"], "refresh_period": 3600,
                                 "generated_at": iso(now), "source": "coingecko+binance"})
-    write_futures_pairlist(out, res["pairs"], iso(now), "coingecko+binance")
+    try:
+        fut = rank_established(res["kept"], cfg)[:int(cfg["fundamentals"].get("futures_max_pairs", 14))]
+        if len(fut) < 5:
+            raise ValueError(f"only {len(fut)} established coins")
+        write_futures_pairlist(out, [f"{c}/{cfg.get('stake_currency', 'USDT')}" for c in fut], iso(now),
+                               "established: 1y median volume")
+    except Exception as e:  # noqa: BLE001
+        log.error("futures ranking failed, keeping the previous futures list: %s: %s", type(e).__name__, e)
     write_json_atomic(out / "coins.json", res["coins"])
     write_json_atomic(out / "fundamentals_report.json", {"generated_at": iso(now), "coins": res["report"]})
     log.info("fundamentals: %d pairs -> %s", len(res["pairs"]), ", ".join(res["pairs"]))

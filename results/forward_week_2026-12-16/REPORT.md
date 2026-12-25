@@ -1,5 +1,7 @@
 # Futures bot: forward-week backtest + close review (2026-12-16)
 
+> **Correction (2026-12-25):** the 2-year results below are too optimistic. They used a coin list chosen with hindsight. On a realistic list this version **lost money**. It has been replaced: see `results/v2_2026-12-25/REPORT.md`.
+
 ## 1. Summary
 * **Forward week (Dec 7–15, 2026), data that did not exist when the bot was built:** **+0.75%** on a fresh 500 USDT account. There was one trade, a NEAR short (+4.15%). Over the same days BTC fell 4.6%, the 24 coins fell 5.8% on average, and the spot bot stayed in cash (0 trades).
 * **The review found one serious problem in my earlier analysis.** The +59% headline came from my own simplified simulator. I have now re-run everything in **Freqtrade's own engine** (offline, on Binance's archive):

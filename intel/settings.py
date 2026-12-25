@@ -32,6 +32,9 @@ DEFAULTS: dict[str, Any] = {
         # unlocked -> recurring sell pressure. Free proxy for "big upcoming unlocks".
         "min_circulating_ratio": 0.5,
         "max_pairs": 30,
+        # futures bot: rank by 1-year median volume; Freqtrade then keeps the first 10 that have a perpetual
+        "futures_candidates": 60,
+        "futures_max_pairs": 14,
         "always_include": ["BTC", "ETH"],
         "blacklist": ["PAXG", "XAUT", "WBTC", "WBETH", "BETH", "STETH", "WSTETH", "BTCB", "CBBTC"],
         "unlocks_file": "unlocks.json",  # manual calendar in user_data/, see README

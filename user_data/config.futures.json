@@ -1,6 +1,6 @@
 {
   "bot_name": "trend-futures",
-  "max_open_trades": 3,
+  "max_open_trades": 6,
   "stake_currency": "USDT",
   "stake_amount": "unlimited",
   "tradable_balance_ratio": 0.95,
@@ -69,11 +69,9 @@
       "max_spread_ratio": 0.002
     },
     {
-      "method": "VolumePairList",
-      "number_assets": 20,
-      "sort_key": "quoteVolume",
-      "min_value": 3000000,
-      "refresh_period": 1800
+      "method": "OffsetFilter",
+      "offset": 0,
+      "number_assets": 10
     }
   ],
   "intel": {
@@ -132,12 +130,13 @@
   "liquidation_buffer": 0.05,
   "futures_bot": {
     "leverage": 1.0,
-    "max_leverage": 3.0,
-    "risk_per_trade": 0.02,
-    "max_position_fraction": 0.333,
+    "max_leverage": 2.0,
+    "risk_per_trade": 0.01,
+    "max_position_fraction": 0.1667,
     "daily_loss_limit": 0.1,
     "news_enabled": true,
     "news_stale_minutes": 120,
-    "news_block_when_stale": false
+    "news_block_when_stale": false,
+    "universe_history": "universe_history.json"
   }
 }

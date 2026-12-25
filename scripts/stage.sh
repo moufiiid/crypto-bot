@@ -19,13 +19,31 @@ if [ "$stage" = "full" ]; then
   read -r -p "FULL stage trades your whole balance with real money. Type YES to continue: " ok
   [ "$ok" = "YES" ] || exit 1
 fi
+# Never abandon real positions: paper mode uses another database, so the bot would stop managing them.
+if [ "$stage" = "dry" ]; then
+  n=$(bash scripts/open_trades.sh)
+  if [ "$n" != 0 ]; then
+    echo "STOPPED, nothing was changed: the bot still has $n open position(s) with REAL money."
+    echo "Switching to paper mode would leave them unmanaged. In Telegram send:  /forceexit all"
+    echo "Wait until /status shows no open trades, then run this again."
+    exit 1
+  fi
+fi
+# First start, or an update from an older version: begin with a known-good coin list
+# (the intel service replaces it with a fresh one within minutes).
+mkdir -p user_data/intel
+[ -f user_data/intel/pairlist.json ] || cp user_data/seed/pairlist.json user_data/intel/
+grep -Eq '"source": *"(established|bootstrap)' user_data/intel/pairlist_futures.json 2>/dev/null \
+  || cp user_data/seed/pairlist_futures.json user_data/intel/
+chown -R 1000:1000 user_data/intel 2>/dev/null || true
 set_env() {  # set_env KEY VALUE
   if grep -q "^$1=" .env 2>/dev/null; then sed -i "s|^$1=.*|$1=$2|" .env; else echo "$1=$2" >> .env; fi
 }
 set_env STAGE "$stage"
 # paper money and real money never share a futures trade database;
 # tiny and full share one, so open positions carry over when you go from tiny to full.
-if [ "$stage" = "dry" ]; then set_env FUT_DB_SUFFIX ".dryrun"; else set_env FUT_DB_SUFFIX ""; fi
-docker compose up -d --build --remove-orphans
+if [ "$stage" = "dry" ]; then set_env FUT_DB_SUFFIX ".v2.dryrun"; else set_env FUT_DB_SUFFIX ""; fi
+# --force-recreate: strategy and config files are mounted, so Docker would not notice that they changed
+docker compose up -d --build --force-recreate --remove-orphans
 echo "Stage: $stage   Bots: $(grep '^COMPOSE_PROFILES=' .env | cut -d= -f2)"
 docker compose ps

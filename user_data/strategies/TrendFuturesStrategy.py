@@ -1,18 +1,16 @@
 """
-TrendFuturesStrategy - Binance USDT-M futures, LONG and SHORT, isolated margin, 1x by default.
+TrendFuturesStrategy v2 - Binance USDT-M futures, LONG and SHORT, isolated margin, 1x.
 
-Researched on Binance futures data Dec 2024 - Dec 2026 (see README "Futures bot"):
-the design that made money in BOTH test years trades trend breakouts on 4h candles:
+Deliberately simple trend following (tested Apr 2021 - Dec 2026, see README "Futures bot"):
 
-  regime     LONGS only while BTC's daily close > its daily EMA50 (bull market filter).
-             SHORTS are allowed in any BTC regime - a coin breaking down in its own downtrend
-             is shorted even when BTC is fine (alts often fall alone).
-  long       4h close > EMA100, EMA100 rising, close breaks the highest high of the last 60
-             candles (10 days), volatility not extreme (ATR% < 3x its 100-candle median)
-  short      mirror image: close < falling EMA100, breaks the lowest low of 60 candles
-  stop       3 x ATR from entry (clamped 2%..25%), then trails 3 x ATR behind the best price
-  exit       long: close below the lowest low of 30 candles; short: above the highest high of 30
-  size       margin = min(2% risk / stop distance, 1/3 of equity); notional = margin x leverage
+  coins      the 10 most ESTABLISHED coins (highest median daily volume over the past year),
+             chosen daily by the intel service - not whatever is hyped this month
+  long       4h close above the highest high of the previous 20 days
+  short      4h close below the lowest low of the previous 20 days
+  stop       5 x ATR from entry (2%..40%), resting on Binance. It is tightened ONLY when a 4h candle
+             closes, to 5 x ATR behind the best close - never on spikes inside a candle
+  size       1% of equity at risk per trade, max 1/6 of equity per position, max 6 positions
+  entries    only in the first 30 minutes after the candle that gave the signal (no stale signals)
 
 Plus (not part of the backtest): Binance-level news pause, coin news (bad news blocks and
 closes longs, good news blocks and closes shorts), daily loss limit.
@@ -34,19 +32,22 @@ from pandas import DataFrame
 
 from freqtrade.enums import RunMode
 from freqtrade.persistence import Trade
-from freqtrade.strategy import IStrategy, informative, stoploss_from_absolute
+from freqtrade.strategy import IStrategy, stoploss_from_absolute
 
 logger = logging.getLogger(__name__)
 
 FUTURES_DEFAULTS: dict[str, Any] = {
-    "leverage": 1.0,  # tested: 2x doubled the drawdown and did NOT improve the bad year
-    "max_leverage": 3.0,  # hard ceiling, whatever the config says
-    "risk_per_trade": 0.02,  # equity lost at the stop (before the position cap)
-    "max_position_fraction": 0.333,  # max margin in one trade (3 trades fit)
+    "leverage": 1.0,  # tested: more risk mostly buys deeper drawdowns
+    "max_leverage": 2.0,  # hard ceiling, whatever the config says
+    "risk_per_trade": 0.01,  # equity lost at the initial stop
+    "max_position_fraction": 0.1667,  # max margin in one trade (6 trades fit)
     "daily_loss_limit": 0.10,
     "news_enabled": True,
     "news_stale_minutes": 120,
     "news_block_when_stale": False,
+    # backtests only: {"YYYY-MM-DD": [top-10 coins from that day on]} so a backtest trades the
+    # coins that were established THEN, not the ones we know today. Ignored in live trading.
+    "universe_history": "universe_history.json",
 }
 
 
@@ -54,7 +55,7 @@ class TrendFuturesStrategy(IStrategy):
     INTERFACE_VERSION = 3
     can_short = True
     timeframe = "4h"
-    startup_candle_count = 220  # EMA100 + 100-candle median + 60-candle channel
+    startup_candle_count = 240  # 120-candle channel + ATR warm-up
 
     minimal_roi = {"0": 100.0}
     stoploss = -0.5  # emergency floor (fraction of margin); the real stop is custom_stoploss
@@ -63,6 +64,9 @@ class TrendFuturesStrategy(IStrategy):
     use_exit_signal = True
     exit_profit_only = False
     process_only_new_candles = True
+    # Tested design enters at the candle open. Without this, a slot freed by a stop-out mid-candle
+    # would be refilled from an hours-old signal (that caused 7 losing trades on 2026-08-22).
+    ignore_buying_expired_candle_after = 1800
 
     order_types = {
         "entry": "limit",
@@ -76,13 +80,10 @@ class TrendFuturesStrategy(IStrategy):
         "stoploss_price_type": "last",
     }
 
-    # tested parameters (not optimised further on purpose - see README)
-    entry_len = 60  # 10 days of 4h candles
-    exit_len = 30  # 5 days
-    ema_len = 100
-    atr_mult = 3.0
-    stop_min, stop_max = 0.02, 0.25
-    vol_cap = 3.0
+    # Middle of a wide plateau of settings that all work - not the best-scoring values. See README.
+    entry_len = 120  # 20 days of 4h candles
+    atr_mult = 5.0
+    stop_min, stop_max = 0.02, 0.40
 
     # ------------------------------------------------------------------ setup
     def bot_start(self, **kwargs) -> None:
@@ -103,60 +104,41 @@ class TrendFuturesStrategy(IStrategy):
     def _is_live(self) -> bool:
         return self.dp is not None and self.dp.runmode in (RunMode.LIVE, RunMode.DRY_RUN)
 
-    @property
-    def protections(self):
-        return [{"method": "CooldownPeriod", "stop_duration_candles": 1}]
-
-    # ------------------------------------------------------------------ indicators
-    @informative("1d", "BTC/{stake}:{stake}", fmt="btc_{column}_1d")
-    def populate_indicators_btc_1d(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
-        dataframe["ema50"] = ta.EMA(dataframe, timeperiod=50)
-        return dataframe
-
+    # ------------------------------------------------------------------ indicators + signals
     def populate_indicators(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
         df = dataframe
-        ema = ta.EMA(df, timeperiod=self.ema_len)
-        atr = ta.ATR(df, timeperiod=14)
-        atr_pct = atr / df["close"]
-        cols = {
-            "ema": ema,
-            "ema_up": ema > ema.shift(5),
-            "ema_down": ema < ema.shift(5),
-            "atr": atr,
-            "vol_ok": atr_pct < self.vol_cap * atr_pct.rolling(100).median(),
-            "entry_high": df["high"].rolling(self.entry_len).max().shift(1),
-            "entry_low": df["low"].rolling(self.entry_len).min().shift(1),
-            "exit_high": df["high"].rolling(self.exit_len).max().shift(1),
-            "exit_low": df["low"].rolling(self.exit_len).min().shift(1),
-            "stop_dist": (self.atr_mult * atr_pct).clip(self.stop_min, self.stop_max),
-        }
-        df = pd.concat([df, pd.DataFrame(cols, index=df.index)], axis=1)
-        df["btc_bull"] = (df["btc_close_1d"] > df["btc_ema50_1d"]).astype(int)
-        df.loc[df["btc_ema50_1d"].isna(), "btc_bull"] = -1  # unknown -> no trades
+        df["atr"] = ta.ATR(df, timeperiod=14)
+        df["entry_high"] = df["high"].rolling(self.entry_len).max().shift(1)
+        df["entry_low"] = df["low"].rolling(self.entry_len).min().shift(1)
+        df["stop_dist"] = (self.atr_mult * df["atr"] / df["close"]).clip(self.stop_min, self.stop_max)
         return df
 
-    # ------------------------------------------------------------------ signals
+    def _in_universe(self, df: DataFrame, pair: str) -> pd.Series:
+        """Backtests: was this coin in the top 10 when the candle closed? Live: the pairlist decides."""
+        yes = pd.Series(True, index=df.index)
+        name = self._fs("universe_history")
+        if self._is_live() or not name:
+            return yes
+        path = Path(self.config.get("user_data_dir", "user_data")) / name
+        if not path.exists():
+            logger.warning("%s not found: backtest uses today's coin list (hindsight!)", path)
+            return yes
+        hist = json.loads(path.read_text())
+        days = pd.DatetimeIndex(pd.to_datetime(sorted(hist), utc=True))
+        member = pd.Series([pair.split("/")[0] in hist[d] for d in sorted(hist)], dtype=bool)
+        close_day = (df["date"] + pd.Timedelta(self.timeframe)).dt.floor("D")
+        pos = days.searchsorted(pd.DatetimeIndex(close_day), side="right") - 1
+        return pd.Series([bool(member.iat[i]) if i >= 0 else False for i in pos], index=df.index)
+
     def populate_entry_trend(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
         df = dataframe
-        long_ = (
-            (df["btc_bull"] == 1) & df["vol_ok"]
-            & (df["close"] > df["ema"]) & df["ema_up"] & (df["close"] > df["entry_high"])
-            & (df["volume"] > 0)
-        )
-        short = (
-            (df["btc_bull"] >= 0) & df["vol_ok"]  # BTC data available; no BTC-direction filter
-            & (df["close"] < df["ema"]) & df["ema_down"] & (df["close"] < df["entry_low"])
-            & (df["volume"] > 0)
-        )
-        df.loc[long_, ["enter_long", "enter_tag"]] = (1, "trend_long")
-        df.loc[short, ["enter_short", "enter_tag"]] = (1, "trend_short")
+        ok = self._in_universe(df, metadata["pair"]) & (df["volume"] > 0) & (df["atr"] > 0)
+        df.loc[ok & (df["close"] > df["entry_high"]), ["enter_long", "enter_tag"]] = (1, "breakout_long")
+        df.loc[ok & (df["close"] < df["entry_low"]), ["enter_short", "enter_tag"]] = (1, "breakout_short")
         return df
 
     def populate_exit_trend(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
-        df = dataframe
-        df.loc[df["close"] < df["exit_low"], ["exit_long", "exit_tag"]] = (1, "channel_exit")
-        df.loc[df["close"] > df["exit_high"], ["exit_short", "exit_tag"]] = (1, "channel_exit")
-        return df
+        return dataframe  # exits: trailing stop, news, or you
 
     # ------------------------------------------------------------------ leverage + size
     def leverage(self, pair: str, current_time: datetime, current_rate: float, proposed_leverage: float,
@@ -188,8 +170,8 @@ class TrendFuturesStrategy(IStrategy):
         if equity <= 0 or stop_dist <= 0:
             return 0.0
         margin = min(equity * risk_per_trade / stop_dist, equity * max_fraction, max_stake)
-        if margin < min_stake:
-            return min_stake if min_stake <= max_stake else 0.0
+        if margin < min_stake:  # Binance minimum order: round up, but never past the position cap
+            return min_stake if min_stake <= min(max_stake, equity * max_fraction) else 0.0
         return margin
 
     # ------------------------------------------------------------------ stops
@@ -201,27 +183,37 @@ class TrendFuturesStrategy(IStrategy):
                 return float(before.iat[-1])
         return self.stop_max
 
-    def custom_stoploss(self, pair: str, trade: Trade, current_time: datetime, current_rate: float,
-                        current_profit: float, after_fill: bool, **kwargs) -> float | None:
+    def current_stop(self, pair: str, trade: Trade) -> float:
         init_stop = trade.get_custom_data("init_stop")
         if init_stop is None:
             d = self._entry_stop_dist(pair, trade)
             init_stop = trade.open_rate * (1 + d if trade.is_short else 1 - d)
             trade.set_custom_data("init_stop", init_stop)
+        stop = init_stop
         df, _ = self.dp.get_analyzed_dataframe(pair, self.timeframe)
-        atr = float(df["atr"].iat[-1]) if df is not None and not df.empty else 0.0
-        best = (trade.min_rate if trade.is_short else trade.max_rate) or trade.open_rate
-        stop = self.stop_price(trade.is_short, init_stop, best, atr, self.atr_mult)
+        if df is not None and not df.empty:
+            entry_candle = pd.Timestamp(trade.open_date_utc).floor(self.timeframe)
+            held = df.loc[df["date"] >= entry_candle]  # candles closed since entry
+            stop = self.trail_stop(trade.is_short, init_stop, trade.open_rate, held["close"], held["atr"],
+                                   self.atr_mult)
+        return stop
+
+    def custom_stoploss(self, pair: str, trade: Trade, current_time: datetime, current_rate: float,
+                        current_profit: float, after_fill: bool, **kwargs) -> float | None:
+        stop = self.current_stop(pair, trade)
         return stoploss_from_absolute(stop, current_rate, is_short=trade.is_short, leverage=trade.leverage)
 
     @staticmethod
-    def stop_price(is_short: bool, init_stop: float, best: float, atr: float, mult: float) -> float:
-        """Initial stop, then trail mult x ATR behind the best price; never loosens."""
-        if atr <= 0:
+    def trail_stop(is_short: bool, init_stop: float, open_rate: float, closes: pd.Series, atrs: pd.Series,
+                   mult: float) -> float:
+        """Initial stop, tightened at each candle close to mult x ATR behind the best close so far."""
+        if closes.empty:
             return init_stop
         if is_short:
-            return min(init_stop, best + mult * atr)
-        return max(init_stop, best - mult * atr)
+            level = (closes.cummin().clip(upper=open_rate) + mult * atrs).min()
+            return init_stop if pd.isna(level) else min(init_stop, float(level))
+        level = (closes.cummax().clip(lower=open_rate) - mult * atrs).max()
+        return init_stop if pd.isna(level) else max(init_stop, float(level))
 
     # ------------------------------------------------------------------ daily loss limit
     def _realised_today(self, now: datetime) -> float:
@@ -345,6 +337,11 @@ class TrendFuturesStrategy(IStrategy):
 
     def custom_exit(self, pair: str, trade: Trade, current_time: datetime, current_rate: float,
                     current_profit: float, **kwargs) -> str | None:
+        # When volatility shrinks, the new stop can land beyond the current price. Freqtrade ignores a
+        # stop on the wrong side, so close the trade here instead.
+        stop = self.current_stop(pair, trade)
+        if (current_rate >= stop) if trade.is_short else (current_rate <= stop):
+            return "trail_close"
         if self._is_live() and self._fs("news_enabled"):
             info = self._news_for_pair(pair)
             if self.news_against(info, trade.is_short, for_exit=True):

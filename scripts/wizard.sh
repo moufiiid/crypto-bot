@@ -113,6 +113,11 @@ EOF
   fi
   w=$(printf '%s' "$r" | jq -r '.enableWithdrawals'); f=$(printf '%s' "$r" | jq -r '.enableFutures')
   i=$(printf '%s' "$r" | jq -r '.ipRestrict')
+  if [ "$w" != true ] && [ "$w" != false ]; then
+    fail "no valid answer from Binance about this key's permissions, so I can't confirm that withdrawals are off."
+    [ "$(ask 'Press Enter to try again, or type q to quit:')" = q ] && exit 1
+    continue
+  fi
   if [ "$w" = true ]; then
     fail "WITHDRAWALS ARE ENABLED on this key. That is dangerous. Turn it OFF on Binance, then press Enter."
     pause; continue
@@ -158,13 +163,14 @@ sed -i 's/^COMPOSE_PROFILES=.*/COMPOSE_PROFILES=futures/' .env
 ok "keys saved on this server only ($BOT_DIR/$PRIV, readable by its owner only)"
 
 # ------------------------------------------------------------------ 5. verify strategy
-bold "Step 5 of 6: verify the strategy on this server (2-year backtest, ~20-40 minutes)"
+bold "Step 5 of 6: verify the strategy on this server (4-year backtest, ~10-20 minutes)"
 if [ "$(ask 'Run it now? Recommended. [Y/n]')" != n ]; then
-  echo "  Downloading 2 years of Binance data and testing. Go get a coffee..."
+  echo "  Downloading 4 years of Binance data and testing. Go get a coffee..."
+  mkdir -p user_data/logs
   if bash scripts/backtest_futures.sh > user_data/logs/verify_backtest.log 2>&1; then
     res=$(grep -E "Total profit %|Max % of account underwater  " user_data/logs/verify_backtest.log | head -2 | sed 's/│//g;s/  */ /g')
     ok "backtest finished:"; echo "$res" | sed 's/^/     /'
-    echo "  Expected: total profit roughly +38% to +80%, max underwater about 20%."
+    echo "  Expected: total profit very roughly +100% over 4 years (+80% to +140% is normal), max underwater about 20%."
     curl -s -m 15 "https://api.telegram.org/bot$TG/sendMessage" --data-urlencode "chat_id=$CHAT" \
       --data-urlencode "text=Backtest on your server:$(echo; echo "$res")" >/dev/null
   else
@@ -174,6 +180,7 @@ fi
 
 # ------------------------------------------------------------------ 6. start paper trading
 bold "Step 6 of 6: start the bot with PAPER money (no real orders)"
+mkdir -p user_data/logs
 bash scripts/stage.sh dry > user_data/logs/stage.log 2>&1 || { fail "start failed:"; tail -n 20 user_data/logs/stage.log; exit 1; }
 echo "  Starting containers, waiting 90 seconds..."; sleep 90
 docker compose ps --format '{{.Service}}: {{.Status}}' | sed 's/^/     /'
@@ -189,9 +196,9 @@ cat <<EOF
   The bot now paper-trades by itself 24/7 and restarts automatically after crashes or reboots.
   On your phone, in Telegram, send your bot:  /status   /profit   /daily   /help
 
-  NEXT (in 2-3 days, if Telegram works and there were no errors):
+  NEXT (after 1-2 weeks of paper trading, if Telegram works and there were no errors):
     1. Move a small amount of USDT to your Futures wallet (Binance -> Transfer -> USDⓈ-M Futures).
-    2. Log in again and run:   sudo bash $BOT_DIR/scripts/stage.sh tiny     (real orders, max 40 USDT)
+    2. Log in again and run:   sudo bash $BOT_DIR/scripts/stage.sh tiny     (real orders, max 100 USDT)
     3. After 24h+ and at least one real trade with a Stop order visible on Binance:
                                sudo bash $BOT_DIR/scripts/stage.sh full
 
