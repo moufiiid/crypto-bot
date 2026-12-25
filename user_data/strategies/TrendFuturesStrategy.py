@@ -1,24 +1,30 @@
 """
-TrendFuturesStrategy v2 - Binance USDT-M futures, LONG and SHORT, isolated margin, 1x.
+TrendFuturesStrategy v3 - Binance USDT-M futures, LONG and SHORT, isolated margin.
 
-Deliberately simple trend following (tested Apr 2021 - Dec 2026, see README "Futures bot"):
+Simple trend following. The risk mode (PROFILE in .env: steady | bold | max) sets the numbers,
+see user_data/config.profile-*.json and README "Futures bot" for the test results of each mode.
 
-  coins      the 10 most ESTABLISHED coins (highest median daily volume over the past year),
-             chosen daily by the intel service - not whatever is hyped this month
+  coins      the most ESTABLISHED coins (highest median daily volume over the past year):
+             steady 10, bold 20, max 70. Chosen daily by the intel service.
   long       4h close above the highest high of the previous 20 days
   short      4h close below the lowest low of the previous 20 days
   stop       5 x ATR from entry (2%..40%), resting on Binance. It is tightened ONLY when a 4h candle
              closes, to 5 x ATR behind the best close - never on spikes inside a candle
-  size       1% of equity at risk per trade, max 1/6 of equity per position, max 6 positions
+  conviction 0-2 points: +1 the trade agrees with BTC's daily trend (EMA50), +1 it is on the side
+             that RECEIVES funding (3-day sum), i.e. not the crowded side
+  size       risk at the initial stop goes from risk_per_trade (0 points) to risk_high_conviction (2)
+  leverage   as high as the stop allows (liquidation always sits well beyond the stop), up to the
+             mode's max_leverage. It only frees margin: the money at risk is set by "size".
   entries    only in the first 30 minutes after the candle that gave the signal (no stale signals)
 
 Plus (not part of the backtest): Binance-level news pause, coin news (bad news blocks and
-closes longs, good news blocks and closes shorts), daily loss limit.
+closes longs, good news blocks and closes shorts). Daily loss limit.
 """
 from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import time
@@ -37,18 +43,19 @@ from freqtrade.strategy import IStrategy, stoploss_from_absolute
 logger = logging.getLogger(__name__)
 
 FUTURES_DEFAULTS: dict[str, Any] = {
-    "leverage": 1.0,  # tested: more risk mostly buys deeper drawdowns
-    "max_leverage": 2.0,  # hard ceiling, whatever the config says
-    "risk_per_trade": 0.01,  # equity lost at the initial stop
-    "max_position_fraction": 0.1667,  # max margin in one trade (6 trades fit)
+    "max_leverage": 1.0,  # the code never goes above HARD_MAX_LEVERAGE, whatever the config says
+    "risk_per_trade": 0.01,  # equity lost at the initial stop, weakest signals
+    "risk_high_conviction": 0.01,  # same, strongest signals
+    "max_position_fraction": 0.1667,  # max margin in one trade
     "daily_loss_limit": 0.10,
     "news_enabled": True,
     "news_stale_minutes": 120,
     "news_block_when_stale": False,
-    # backtests only: {"YYYY-MM-DD": [top-10 coins from that day on]} so a backtest trades the
+    # backtests only: {"YYYY-MM-DD": [top coins from that day on]} so a backtest trades the
     # coins that were established THEN, not the ones we know today. Ignored in live trading.
-    "universe_history": "universe_history.json",
+    "universe_history": "universe_history_10.json",
 }
+HARD_MAX_LEVERAGE = 10.0
 
 
 class TrendFuturesStrategy(IStrategy):
@@ -58,7 +65,7 @@ class TrendFuturesStrategy(IStrategy):
     startup_candle_count = 240  # 120-candle channel + ATR warm-up
 
     minimal_roi = {"0": 100.0}
-    stoploss = -0.5  # emergency floor (fraction of margin); the real stop is custom_stoploss
+    stoploss = -0.85  # emergency floor (fraction of margin); the real stop is custom_stoploss and always tighter
     use_custom_stoploss = True
     trailing_stop = False
     use_exit_signal = True
@@ -104,6 +111,47 @@ class TrendFuturesStrategy(IStrategy):
     def _is_live(self) -> bool:
         return self.dp is not None and self.dp.runmode in (RunMode.LIVE, RunMode.DRY_RUN)
 
+    # ------------------------------------------------------------------ conviction ("how good are the odds")
+    def _uses_conviction(self) -> bool:
+        return float(self._fs("risk_high_conviction")) > float(self._fs("risk_per_trade"))
+
+    def _btc(self) -> str:
+        stake = self.config.get("stake_currency", "USDT")
+        return f"BTC/{stake}:{stake}"
+
+    def informative_pairs(self) -> list:
+        if not self._uses_conviction():
+            return []
+        return [(self._btc(), "1d")] + [(p, "1h", "funding_rate") for p in self.dp.current_whitelist()]
+
+    def add_conviction(self, df: DataFrame, btc_1d: DataFrame | None, funding: DataFrame | None) -> DataFrame:
+        """Points per side, using only what was known when the 4h candle closed. Missing data = no point."""
+        close_t = df["date"] + pd.Timedelta(self.timeframe)
+        cl, cs = pd.Series(0, index=df.index), pd.Series(0, index=df.index)
+        if btc_1d is not None and len(btc_1d) > 60:
+            known = pd.DatetimeIndex(btc_1d["date"] + pd.Timedelta(days=1))  # a daily candle counts once closed
+            up = (btc_1d["close"] > ta.EMA(btc_1d, timeperiod=50)).to_numpy()
+            pos = known.searchsorted(pd.DatetimeIndex(close_t), side="right") - 1
+            ok = pos >= 50
+            bull = pd.Series(up[pos.clip(0)], index=df.index)
+            cl += (ok & bull).astype(int)
+            cs += (ok & ~bull).astype(int)
+        if funding is not None and len(funding):
+            t = pd.DatetimeIndex(funding["date"])
+            total = pd.concat([pd.Series([0.0]), funding["open"].fillna(0.0)]).cumsum().to_numpy()
+            end = t.searchsorted(pd.DatetimeIndex(close_t), side="left")
+            start = t.searchsorted(pd.DatetimeIndex(close_t - pd.Timedelta(hours=72)), side="left")
+            f72 = total[end] - total[start]  # > 0: longs paid shorts
+            cl += (f72 < 0).astype(int)
+            cs += (f72 > 0).astype(int)
+        df["conv_long"], df["conv_short"] = cl, cs
+        return df
+
+    def risk_for(self, entry_tag: str | None) -> float:
+        low, high = float(self._fs("risk_per_trade")), float(self._fs("risk_high_conviction"))
+        m = re.search(r"_c([012])$", entry_tag or "")
+        return low + (high - low) * int(m.group(1)) / 2 if m else low
+
     # ------------------------------------------------------------------ indicators + signals
     def populate_indicators(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
         df = dataframe
@@ -111,6 +159,10 @@ class TrendFuturesStrategy(IStrategy):
         df["entry_high"] = df["high"].rolling(self.entry_len).max().shift(1)
         df["entry_low"] = df["low"].rolling(self.entry_len).min().shift(1)
         df["stop_dist"] = (self.atr_mult * df["atr"] / df["close"]).clip(self.stop_min, self.stop_max)
+        if self._uses_conviction():
+            btc = self.dp.get_pair_dataframe(self._btc(), "1d")
+            fund = self.dp.get_pair_dataframe(metadata["pair"], "1h", candle_type="funding_rate")
+            df = self.add_conviction(df, btc, fund)
         return df
 
     def _in_universe(self, df: DataFrame, pair: str) -> pd.Series:
@@ -135,6 +187,10 @@ class TrendFuturesStrategy(IStrategy):
         ok = self._in_universe(df, metadata["pair"]) & (df["volume"] > 0) & (df["atr"] > 0)
         df.loc[ok & (df["close"] > df["entry_high"]), ["enter_long", "enter_tag"]] = (1, "breakout_long")
         df.loc[ok & (df["close"] < df["entry_low"]), ["enter_short", "enter_tag"]] = (1, "breakout_short")
+        if "conv_long" in df:  # ..._c0 / _c1 / _c2: decides the size, and shows up in Telegram
+            for side in ("long", "short"):
+                on = df[f"enter_{side}"] == 1 if f"enter_{side}" in df else pd.Series(False, index=df.index)
+                df.loc[on, "enter_tag"] = f"breakout_{side}_c" + df.loc[on, f"conv_{side}"].astype(str)
         return df
 
     def populate_exit_trend(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
@@ -143,8 +199,17 @@ class TrendFuturesStrategy(IStrategy):
     # ------------------------------------------------------------------ leverage + size
     def leverage(self, pair: str, current_time: datetime, current_rate: float, proposed_leverage: float,
                  max_leverage: float, entry_tag: str | None, side: str, **kwargs) -> float:
-        wanted = min(float(self._fs("leverage")), float(self._fs("max_leverage")))
-        return max(1.0, min(wanted, max_leverage))
+        ceiling = min(float(self._fs("max_leverage")), HARD_MAX_LEVERAGE, max_leverage)
+        df, _ = self.dp.get_analyzed_dataframe(pair, self.timeframe)
+        if ceiling <= 1 or df is None or df.empty or pd.isna(df["stop_dist"].iat[-1]):
+            return 1.0
+        return self.safe_leverage(float(df["stop_dist"].iat[-1]), ceiling)
+
+    @staticmethod
+    def safe_leverage(stop_dist: float, ceiling: float) -> float:
+        """Highest whole leverage that keeps liquidation at least 25% further away than the stop
+        (2% allowance for Binance's maintenance margin)."""
+        return max(1.0, float(min(math.floor(1 / (stop_dist * 1.25 + 0.02)), math.floor(ceiling))))
 
     def custom_stake_amount(self, pair: str, current_time: datetime, current_rate: float,
                             proposed_stake: float, min_stake: float | None, max_stake: float,
@@ -155,7 +220,7 @@ class TrendFuturesStrategy(IStrategy):
         return self.margin_size(
             equity=self.wallets.get_total_stake_amount(),
             stop_dist=float(df["stop_dist"].iat[-1]),
-            risk_per_trade=self._fs("risk_per_trade"),
+            risk_per_trade=self.risk_for(entry_tag),
             max_fraction=self._fs("max_position_fraction"),
             leverage=leverage,
             min_stake=min_stake or 0.0,
@@ -165,11 +230,11 @@ class TrendFuturesStrategy(IStrategy):
     @staticmethod
     def margin_size(equity: float, stop_dist: float, risk_per_trade: float, max_fraction: float,
                     leverage: float, min_stake: float, max_stake: float) -> float:
-        """Margin to post. Losing `stop_dist` on the notional (margin x leverage) costs
-        risk_per_trade x leverage of equity at most - leverage scales risk on purpose."""
+        """Margin to post, so that a move of `stop_dist` against margin x leverage costs risk_per_trade
+        of the equity. More leverage = less margin for the same money at risk."""
         if equity <= 0 or stop_dist <= 0:
             return 0.0
-        margin = min(equity * risk_per_trade / stop_dist, equity * max_fraction, max_stake)
+        margin = min(equity * risk_per_trade / (stop_dist * leverage), equity * max_fraction, max_stake)
         if margin < min_stake:  # Binance minimum order: round up, but never past the position cap
             return min_stake if min_stake <= min(max_stake, equity * max_fraction) else 0.0
         return margin

@@ -15,7 +15,7 @@ import pytest
 REPO = Path(__file__).resolve().parents[1]
 pytestmark = pytest.mark.skipif(os.geteuid() != 0 or not shutil.which("jq") or not shutil.which("git"),
                                 reason="needs root, jq and git")
-PROMPT = re.compile(rb"(Enter:|continue\.\.\.|\[Y/n\]|quit:) $")
+PROMPT = re.compile(rb"(Enter:|continue\.\.\.|\[Y/n\]|quit:|real money:|\(Enter = \d\):) $")
 FAKE_CURL = r"""#!/usr/bin/env bash
 a="$*"
 case "$a" in
@@ -99,7 +99,7 @@ def trades_db(bot, is_open):
     con.close()
 
 
-FRESH = "tok\n\nKEY\nSECRET\n\ny\n"  # token, enter, key, secret, retry after empty reply, run backtest
+FRESH = "tok\n\nKEY\nSECRET\n\n\ny\n"  # token, enter, key, secret, retry after empty reply, default mode, run backtest
 
 
 def test_fresh_install_update_and_open_position_guard(box):
@@ -113,6 +113,19 @@ def test_fresh_install_update_and_open_position_guard(box):
     assert "SECRET" not in out and "STAGE=dry" in (bot / ".env").read_text()
     assert json.loads((bot / "user_data/intel/pairlist_futures.json").read_text())["source"] == "bootstrap"
     assert "--force-recreate" in (tmp / "docker.log").read_text()
+
+    assert "PROFILE=bold" in (bot / ".env").read_text()
+    log = (tmp / "docker.log").read_text()
+    assert "config.profile-bold.json" in log and "SUI/USDT:USDT" in log  # backtest uses the chosen mode's coins
+
+    # mode max with real money needs an explicit sentence
+    for typed, code_want in (("yes\n", 1), ("I CAN LOSE IT ALL\n", 0)):
+        code, out = run_tty(["bash", str(bot / "scripts/stage.sh"), "tiny", "max"], env, tmp, typed)
+        assert code == code_want, out
+        assert ("PROFILE=max" in (bot / ".env").read_text()) == (code == 0)
+    code, out = run_tty(["bash", str(bot / "scripts/stage.sh"), "dry", "nonsense"], env, tmp, "")
+    assert code == 1 and "unknown risk mode" in out
+    run_tty(["bash", str(bot / "scripts/stage.sh"), "dry", "bold"], env, tmp, "")
 
     # later: live, with an open position, daily files rewritten, one config edited by hand, new version online
     env_file = bot / ".env"
@@ -132,9 +145,9 @@ def test_fresh_install_update_and_open_position_guard(box):
 
     # position closed -> update works, keys kept, edits stashed, back in paper mode
     trades_db(bot, 0)
-    code, out = install(box, "y\ny\ny\n")
+    code, out = install(box, "y\ny\n1\ny\n")
     assert code == 0 and "All set." in out, out
-    assert (bot / "NEW").exists() and "STAGE=dry" in env_file.read_text()
+    assert (bot / "NEW").exists() and "STAGE=dry" in env_file.read_text() and "PROFILE=steady" in env_file.read_text()
     assert json.loads((bot / "user_data/config.private.json").read_text()) == priv
     assert "set aside" in out and '"max_open_trades": 6' in cfg.read_text()
     assert json.loads((bot / "user_data/intel/pairlist_futures.json").read_text())["source"] == "bootstrap"
@@ -168,7 +181,7 @@ def test_copy_without_git_is_kept_and_keys_move_over(box):
     (old / "user_data/config.private.json").write_text(json.dumps(
         {"exchange": {"key": "K", "secret": "S"}, "telegram": {"token": "t", "chat_id": "42"}}))
     (old / ".env").write_text("COMPOSE_PROFILES=futures\nSTAGE=dry\n")
-    code, out = install(box, "y\ny\n\ny\n")
+    code, out = install(box, "y\ny\n\n\ny\n")
     assert code == 0 and "All set." in out, out
     assert json.loads((old / "user_data/config.private.json").read_text())["exchange"]["key"] == "K"
     assert list(tmp.glob("bot.old-*"))

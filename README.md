@@ -4,16 +4,16 @@ Two fully automated bots that share one news/fundamentals service. They run on a
 server and are controlled from your phone via Telegram. They run on their own with no AI in the loop,
 so they cost nothing per decision.
 
-| Bot | Market | Direction | Backtest | Recommended |
+| Bot | Market | 100 USDT after 4 years (backtest) | Deepest drop | Recommended |
 |---|---|---|---|---|
-| **TrendFuturesStrategy v2** | Binance USDⓈ-M **futures**, isolated margin, **1× leverage** | **long + short** | **+100% over 4 years** (Dec 2022 – Dec 2026), max drawdown 20%; **+21%** on a separate 2021–22 test period | **yes, after paper trading** |
-| HybridSpotStrategy | Binance **spot** | long only | −41% over 2 years (coins −70%) | no |
+| **Futures bot, mode `bold`** (20 coins, 1-3% risk) | USDⓈ-M futures, long + short | **473** | −37% | yes, after paper trading |
+| Futures bot, mode `steady` (10 coins, 1% risk) | USDⓈ-M futures, long + short | **226** | −20% | yes, the calmer choice |
+| Futures bot, mode `max` (70 coins, 10-20% risk) | USDⓈ-M futures, long + short | **0.68** | −99% | **paper money only** |
+| HybridSpotStrategy | spot, long only | (−41% over 2 years) | | no |
 
-> ⚠️ **No strategy is profitable in every market, and this one isn't either.** It did well in strong up and down
-> trends. In sideways markets it roughly breaks even: 2025 made +1.7%, and it once went 499 days without a new
-> high. Read section 10 before you put money in, and only trade money you can afford to lose.
->
-> **Updating from the December 7–16 version?** That version loses money on a realistic coin list. Update it (section 4).
+> ⚠️ **No strategy is profitable in every market.** About 6 of 10 trades lose, almost half of all months lose, and
+> both `steady` and `bold` went more than a year without a new high. Read section 10 before you put money in, and only trade
+> money you can afford to lose.
 
 **Choosing bots:** in `.env`, set `COMPOSE_PROFILES=futures` (default), `spot`, or `spot,futures`.
 
@@ -160,7 +160,7 @@ Re-run `scripts/backtest.sh` every few months and ask for a review.
    ```bash
    curl -fsSL https://raw.githubusercontent.com/moufiiid/crypto-bot/main/scripts/install.sh | sudo bash
    ```
-3. Press Enter to keep your Telegram and Binance keys. The bot restarts in **paper mode** with the new version.
+3. Press Enter to keep your Telegram and Binance keys, then choose a risk mode. The bot restarts in **paper mode** with the new version.
 
 ### Easy way (recommended): the setup assistant
 You only do the parts that need *you*: accounts, money and keys. One command does everything else.
@@ -170,7 +170,7 @@ You only do the parts that need *you*: accounts, money and keys. One command doe
    ```bash
    curl -fsSL https://raw.githubusercontent.com/moufiiid/crypto-bot/main/scripts/install.sh | sudo bash
    ```
-4. **Answer its questions.** It walks you through creating the Telegram bot and the Binance key, and checks the key is safe (it refuses keys with withdrawals enabled). It then verifies the strategy with a 4-year backtest and starts paper trading. Your keys are typed only on the server, hidden as you type.
+4. **Answer its questions.** It walks you through creating the Telegram bot and the Binance key, and checks the key is safe (it refuses keys with withdrawals enabled). It asks which risk mode you want, verifies it with a 4-year backtest and starts paper trading. Your keys are typed only on the server, hidden as you type.
 
 You can run the assistant again any time with `sudo bash /opt/crypto-bot/scripts/wizard.sh`. The manual steps below do the same thing by hand.
 
@@ -391,11 +391,13 @@ crypto-bot/
 │   ├── config.stage-{dry,tiny,full}.json
 │   ├── config.backtest.json    backtest overlay (static 24-coin list)
 │   ├── unlocks.json            manual token-unlock calendar
-│   ├── universe_history.json  the top-10 established coins at each date (backtests only)
+│   ├── universe_history_*.json   the top 10/20/70 coins at each date (backtests only)
+│   ├── config.profile-{steady,bold,max}.json   risk modes of the futures bot
 │   ├── seed/                  first coin lists, used until intel has made fresh ones
 │   └── intel/                 written by the bot: coin lists, news state
 ├── results/                    final backtest exports + full text report
-│   ├── v2_2026-12-25/         4-year test of the current futures bot (REPORT.md + every trade)
+│   ├── v3_2026-12-25/         4-year test of the three risk modes (REPORT.md + every trade)
+│   ├── v2_2026-12-25/         how v2 (= mode steady) was built and tested
 │   └── forward_week_2026-12-16/  older test of v1 (superseded)
 ├── scripts/                    install, wizard, setup_server, stage, status, backtest, backtest_futures, backup
 └── tests/                      pytest suite (news, coins, fundamentals, both strategies, installer)
@@ -408,54 +410,60 @@ Run the tests (on any machine with Python + freqtrade installed): `python -m pyt
 
 You asked for a system that can also **short** and that holds up in any market cycle. Spot trading on Binance cannot short. So this second bot trades **Binance USDⓈ-M perpetual futures** with isolated margin. It can buy (long) in uptrends and sell short in downtrends. It is the bot I recommend.
 
-### How it works (v2)
-* **Coins:** the 10 most *established* coins: highest median daily volume over the past year, chosen again every day. Coins with less than a year of history, or that fail the fundamentals filter, are skipped.
-* **Long:** a 4h candle closes above the highest price of the previous 20 days.
-* **Short:** a 4h candle closes below the lowest price of the previous 20 days.
-* **Stop:** 5×ATR from entry (between 2% and 40%), placed **on Binance**. When a 4h candle closes, it moves to 5×ATR behind the best close. It never loosens and never reacts to spikes inside a candle.
-* **Size:** 1% of the account at risk per trade, at most 1/6 of the account in one coin, at most **6 positions** (you first asked for 3; six smaller ones gave better results and a smaller drawdown). Leverage 1x; the hard ceiling in code is 2x.
+### How it works
+* **Coins:** the most *established* ones: highest median daily volume over the past year, chosen again every day. `steady` trades 10 (which must also pass the fundamentals filter), `bold` 20, `max` 70.
+* **Long:** a 4h candle closes above the highest price of the previous 20 days. **Short:** it closes below the lowest price of the previous 20 days.
+* **Stop:** 5×ATR from entry (between 2% and 40%), placed **on Binance**. When a 4h candle closes, it moves to 5×ATR behind the best close. It never loosens.
+* **Conviction (how good the odds are):** one point if the trade agrees with BTC's daily trend, one point if it is on the side that *receives* funding. The points decide how much is at risk. You see them in Telegram as `_c0`, `_c1` or `_c2`.
+* **Leverage:** as high as the stop allows, so liquidation always sits well beyond the stop. The amount you can lose is set by the risk per trade, not by the leverage.
 * **News:** bad news blocks or closes longs, strong good news blocks or closes shorts, exchange-level bad news blocks both.
-* **Daily loss limit:** 10%. It pauses new trades until 00:00 UTC.
+
+| Mode | Coins | Risk per trade (0 / 1 / 2 points) | Max positions | Max leverage | Daily loss limit |
+|---|---|---|---|---|---|
+| `steady` | 10 | 1% / 1% / 1% | 6 | 1x | 10% |
+| `bold` | 20 | 1% / 2% / 3% | 6 | 5x | 10% |
+| `max` | 70 | 10% / 15% / 20% | 3 | 10x | 20% |
+
+Change the mode (paper money): `sudo bash scripts/stage.sh dry bold`. The numbers live in `user_data/config.profile-*.json`.
 
 ### Results
-Freqtrade's own engine, the shipped code, 500 USDT start, 0.1% cost per side, real funding. Each date uses the coins that were established *at that date*. Details: `results/v2_2026-12-25/REPORT.md`.
+100 USDT start, Dec 2022 – Dec 2026, Freqtrade's own engine, 0.1% cost per side, real funding, coins as they were established at each date. Details: `results/v3_2026-12-25/REPORT.md`.
 
-| Period | Bot | Max drawdown | BTC buy & hold |
+| Year (from Dec 25) | steady | bold | max |
 |---|---|---|---|
-| Dec 2022 – Dec 2023 | +36.6% | −14% | +156% |
-| Dec 2023 – Dec 2024 | +10.1% | −20% | +130% |
-| Dec 2024 – Dec 2025 | +1.7% | −17% | −11% |
-| Dec 2025 – Dec 2026 | +31.2% | −16% | −46% |
-| **All 4 years** | **+100%** | **−20%** | +192% (drawdown −67%) |
-| **Locked test, Apr 2021 – Dec 2022** | **+21%** | −17% | −72% |
+| 2022-23 | +53% | +126% | +391% |
+| 2023-24 | +13% | +34% | −91% |
+| 2024-25 | −1% | +15% | −66% |
+| 2025-26 | +32% | +37% | −96% |
+| **100 USDT became** | **226** | **473** | **0.68** |
+| Deepest drop | −20% | −37% | −99.9% |
 
-| Market state (23 quarters, 2021–2026) | Average per quarter | Profitable quarters | Worst quarter |
-|---|---|---|---|
-| Bull (BTC up more than 15%) | +7.4% | 6 of 7 | −0.8% |
-| Bear (BTC down more than 15%) | +5.8% | 4 of 5 | −1.4% |
-| Sideways | +1.2% | 6 of 11 | −7.9% |
+**One month, starting with 100 USDT** (1,908 simulated starts):
+
+| Mode | Typical | Average | Bad month (worst 5%) | Good month (best 5%) | Months that lose |
+|---|---|---|---|---|---|
+| steady | 100 | 102 | 95 | 116 | 47% |
+| bold | 101 | 105 | 87 | 137 | 47% |
+| max | 95 | 111 | 37 | 239 | 53% |
 
 **What to expect:**
-* About **12% a year** (the locked test) is a safer expectation than the 19% a year of the last 4 years, because the design was chosen by looking at those 4 years.
-* Only 40% of trades win, and 17 losses in a row have happened. The profit comes from a few big trends, so don't skip or close trades by hand.
-* Plan for a 20–30% drawdown and for more than a year without a new high.
-* Holding BTC made more over these 4 years, with a 67% drawdown. The bot's advantage is much smaller losses and gains in bear markets.
-
-### Why v1 was replaced
-Its result relied on a coin list picked with hindsight. On the coins that were actually popular at each date it lost 37% to 65% over 4 years. The report shows what each change contributed.
+* The `bold` settings were chosen after seeing these years, so expect less than the table shows.
+* The profit comes from a few big trends. Don't skip or close trades by hand.
+* With 100 USDT, BTC (minimum order 100 USDT) and sometimes ETH are skipped because the order would be too small. That is normal and part of the test.
+* A 500 USDT account and the 2021–22 bear market were tested for `steady` in `results/v2_2026-12-25/REPORT.md`.
 
 ### Risks specific to futures
-* **Liquidation:** at 1x with isolated margin and a stop of at most 40%, a liquidation is practically impossible on a long. On a short it needs a spike of nearly +100%. At 2x, a liquidation sits a little under 50% away. Never raise leverage after a loss.
+* **Liquidation:** leverage is chosen so that the stop comes well before liquidation, and no backtest had one. A sudden price gap can still jump past the stop. Then you lose at most the margin of that position (isolated margin).
 * **Funding:** you pay or receive funding every 8 hours. It is included in the backtest, but it can turn sharply against you in euphoric markets.
 * **Availability:** Binance futures are **not available to residents of some countries**. Check this for *your account's* country, not only the server's. If the Futures option never appears in your Binance account, this is the likely reason.
 * **The result is not a guarantee:** no strategy is profitable in every cycle. Sideways, choppy markets are the worst case for trend-following.
 
 ### Run the backtest on your server
 ```bash
-bash scripts/backtest_futures.sh            # last 4 years
-bash scripts/backtest_futures.sh 20241225-  # last 2 years
+bash scripts/backtest_futures.sh                    # last 4 years, current mode, 100 USDT start
+bash scripts/backtest_futures.sh 20241225- steady   # last 2 years, another mode
 ```
-Expect roughly +100% for 4 years. Differences of ±20 points are normal, since one big trade more or less changes the total.
+Expect results near the table. Differences are normal, since one big trade more or less changes the total.
 
 Choose which bots run in `.env`:
 * `COMPOSE_PROFILES=futures`: the futures bot only (recommended).

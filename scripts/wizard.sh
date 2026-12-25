@@ -28,7 +28,7 @@ bapi() {  # bapi GET|POST host path [query]
 bmsg() { jq -r 'if type=="object" and has("msg") then "Binance says: \(.msg) (code \(.code))" else empty end' 2>/dev/null; }
 
 # ------------------------------------------------------------------ 1. server
-bold "Step 1 of 6: installing the server (5-10 minutes, runs by itself)"
+bold "Step 1 of 7: installing the server (5-10 minutes, runs by itself)"
 if command -v docker >/dev/null && [ -f "$PRIV" ] && [ -f .env ]; then
   ok "already installed"
 else
@@ -38,7 +38,7 @@ fi
 IP=$(curl -4 -s -m 10 https://ifconfig.me || echo "unknown")
 
 # ------------------------------------------------------------------ 2. Binance reachable?
-bold "Step 2 of 6: can this server reach Binance?"
+bold "Step 2 of 7: can this server reach Binance?"
 spot=$(curl -s -o /dev/null -m 15 -w '%{http_code}' https://api.binance.com/api/v3/ping)
 fut=$(curl -s -o /dev/null -m 15 -w '%{http_code}' https://fapi.binance.com/fapi/v1/ping)
 if [ "$spot" = 200 ] && [ "$fut" = 200 ]; then
@@ -50,7 +50,7 @@ else
 fi
 
 # ------------------------------------------------------------------ 3. Telegram
-bold "Step 3 of 6: Telegram (so the bot can talk to your phone)"
+bold "Step 3 of 7: Telegram (so the bot can talk to your phone)"
 TG=""; CHAT=""
 if [ -f "$PRIV" ] && ! grep -q 'PASTE_TELEGRAM' "$PRIV"; then
   TG=$(jq -r '.telegram.token' "$PRIV"); CHAT=$(jq -r '.telegram.chat_id' "$PRIV")
@@ -83,7 +83,7 @@ EOF
 done
 
 # ------------------------------------------------------------------ 4. Binance key
-bold "Step 4 of 6: Binance API key"
+bold "Step 4 of 7: Binance API key"
 BKEY=""; BSECRET=""
 if [ -f "$PRIV" ] && ! grep -q 'PASTE_BINANCE' "$PRIV"; then
   BKEY=$(jq -r '.exchange.key' "$PRIV"); BSECRET=$(jq -r '.exchange.secret' "$PRIV")
@@ -162,15 +162,40 @@ chown -R 1000:1000 user_data
 sed -i 's/^COMPOSE_PROFILES=.*/COMPOSE_PROFILES=futures/' .env
 ok "keys saved on this server only ($BOT_DIR/$PRIV, readable by its owner only)"
 
-# ------------------------------------------------------------------ 5. verify strategy
-bold "Step 5 of 6: verify the strategy on this server (4-year backtest, ~10-20 minutes)"
+# ------------------------------------------------------------------ 5. risk mode
+bold "Step 5 of 7: how much risk?"
+cat <<'EOF'
+  Backtest, Dec 2022 - Dec 2026, starting with 100 USDT (real past prices, fees included):
+
+     mode         coins   risk per trade   after 4 years   deepest drop   typical month
+     1) steady     10          1%             226 USDT         -20%        100 (95 to 116)
+     2) bold       20        1 - 3%           473 USDT         -37%        101 (87 to 137)
+     3) max        70       10 - 20%         0.70 USDT         -99%         95 (37 to 239)
+
+  Past results are no promise. Change it any time:  sudo bash scripts/stage.sh dry bold
+EOF
+cur=$(grep '^PROFILE=' .env 2>/dev/null | cut -d= -f2)
+case "$cur" in steady) def=1;; max) def=3;; *) def=2;; esac
+while true; do
+  case "$(ask "Type 1, 2 or 3 (Enter = $def):")" in
+    1) MODE=steady;; 2) MODE=bold;; 3) MODE=max;; "") MODE=$(echo steady bold max | cut -d' ' -f$def);;
+    *) continue;;
+  esac
+  break
+done
+ok "risk mode: $MODE"
+[ "$MODE" = max ] && warn "MAX lost almost everything in the backtest. Watch it with paper money first."
+case "$MODE" in steady) EXPECT="+80% to +160%";; bold) EXPECT="+200% to +500%";; max) EXPECT="around -99%";; esac
+
+# ------------------------------------------------------------------ 6. verify strategy
+bold "Step 6 of 7: verify the strategy on this server (4-year backtest, 10-40 minutes)"
 if [ "$(ask 'Run it now? Recommended. [Y/n]')" != n ]; then
   echo "  Downloading 4 years of Binance data and testing. Go get a coffee..."
   mkdir -p user_data/logs
-  if bash scripts/backtest_futures.sh > user_data/logs/verify_backtest.log 2>&1; then
+  if bash scripts/backtest_futures.sh 20221225- "$MODE" > user_data/logs/verify_backtest.log 2>&1; then
     res=$(grep -E "Total profit %|Max % of account underwater  " user_data/logs/verify_backtest.log | head -2 | sed 's/│//g;s/  */ /g')
     ok "backtest finished:"; echo "$res" | sed 's/^/     /'
-    echo "  Expected: total profit very roughly +100% over 4 years (+80% to +140% is normal), max underwater about 20%."
+    echo "  Expected for $MODE: total profit $EXPECT over 4 years."
     curl -s -m 15 "https://api.telegram.org/bot$TG/sendMessage" --data-urlencode "chat_id=$CHAT" \
       --data-urlencode "text=Backtest on your server:$(echo; echo "$res")" >/dev/null
   else
@@ -178,14 +203,14 @@ if [ "$(ask 'Run it now? Recommended. [Y/n]')" != n ]; then
   fi
 fi
 
-# ------------------------------------------------------------------ 6. start paper trading
-bold "Step 6 of 6: start the bot with PAPER money (no real orders)"
+# ------------------------------------------------------------------ 7. start paper trading
+bold "Step 7 of 7: start the bot with PAPER money (no real orders)"
 mkdir -p user_data/logs
-bash scripts/stage.sh dry > user_data/logs/stage.log 2>&1 || { fail "start failed:"; tail -n 20 user_data/logs/stage.log; exit 1; }
+bash scripts/stage.sh dry "$MODE" > user_data/logs/stage.log 2>&1 || { fail "start failed:"; tail -n 20 user_data/logs/stage.log; exit 1; }
 echo "  Starting containers, waiting 90 seconds..."; sleep 90
 docker compose ps --format '{{.Service}}: {{.Status}}' | sed 's/^/     /'
 if docker compose ps --format '{{.Service}} {{.Status}}' | grep -q '^freqtrade-futures Up'; then
-  ok "futures bot is running (paper money, 500 USDT pretend wallet)"
+  ok "futures bot is running (paper money, 100 USDT pretend wallet)"
 else
   fail "futures bot is not running. Last log lines:"; docker compose logs --tail 25 freqtrade-futures
   exit 1

@@ -2,6 +2,7 @@
 
 Read from the same files Freqtrade uses, so there is one place to configure everything:
   user_data/config.json          -> "intel" section (non-secret knobs)
+  user_data/config.profile-<PROFILE>.json -> "intel" section of the futures bot's risk mode
   user_data/config.private.json  -> "intel": {"cryptopanic_token": "..."} (secret)
 Anything not set falls back to DEFAULTS below.
 """
@@ -32,8 +33,11 @@ DEFAULTS: dict[str, Any] = {
         # unlocked -> recurring sell pressure. Free proxy for "big upcoming unlocks".
         "min_circulating_ratio": 0.5,
         "max_pairs": 30,
-        # futures bot: rank by 1-year median volume; Freqtrade then keeps the first 10 that have a perpetual
-        "futures_candidates": 60,
+        # futures bot: rank by 1-year median volume; Freqtrade then keeps the first 10/20/70 with a perpetual.
+        # strict: only coins that pass all filters above. Not strict (modes that need more coins): every
+        # tradable coin except stablecoins, wrapped tokens, the blacklist and coins with a big unlock ahead.
+        "futures_strict": True,
+        "futures_candidates": 300,
         "futures_max_pairs": 14,
         "always_include": ["BTC", "ETH"],
         "blacklist": ["PAXG", "XAUT", "WBTC", "WBETH", "BETH", "STETH", "WSTETH", "BTCB", "CBBTC"],
@@ -89,10 +93,14 @@ def load_settings(user_data_dir: str | os.PathLike | None = None) -> dict[str, A
     ud = Path(user_data_dir or os.environ.get("USER_DATA_DIR", "/freqtrade/user_data"))
     cfg = copy.deepcopy(DEFAULTS)
     main = read_json(ud / "config.json", {}) or {}
+    profile = os.environ.get("PROFILE") or "steady"  # risk mode of the futures bot
+    mode = read_json(ud / f"config.profile-{profile}.json", {}) or {}
     private = read_json(ud / "config.private.json", {}) or {}
     cfg["stake_currency"] = main.get("stake_currency", cfg["stake_currency"])
     cfg = deep_merge(cfg, main.get("intel", {}))
+    cfg = deep_merge(cfg, mode.get("intel", {}))
     cfg = deep_merge(cfg, private.get("intel", {}))
+    cfg["profile"] = profile
     cfg["user_data_dir"] = str(ud)
     cfg["output_dir"] = str(ud / "intel")
     return cfg

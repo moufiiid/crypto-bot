@@ -4,7 +4,7 @@
 #   freqtrade-futures - FUTURES bot, long + short    (profile "futures")
 # Choose bots in .env:  COMPOSE_PROFILES=futures   |  spot  |  spot,futures
 # All restart automatically after a crash or a server reboot (restart: unless-stopped).
-# STAGE comes from the .env file: dry | tiny | full   (see README, step 9)
+# From the .env file (set by scripts/stage.sh):  STAGE = dry | tiny | full,  PROFILE = steady | bold | max
 services:
   intel:
     build: .
@@ -13,6 +13,8 @@ services:
     restart: unless-stopped
     working_dir: /freqtrade
     entrypoint: ["python", "-m", "intel.run", "--user-data", "/freqtrade/user_data"]
+    environment:
+      PROFILE: "${PROFILE:-steady}"
     volumes:
       - "./user_data:/freqtrade/user_data"
     healthcheck:
@@ -61,6 +63,7 @@ services:
       --logfile /freqtrade/user_data/logs/freqtrade-futures.log
       --db-url sqlite:////freqtrade/user_data/tradesv3.futures${FUT_DB_SUFFIX-.v2.dryrun}.sqlite
       --config /freqtrade/user_data/config.futures.json
+      --config /freqtrade/user_data/config.profile-${PROFILE:-steady}.json
       --config /freqtrade/user_data/config.private.json
       --config /freqtrade/user_data/config.futures.private.json
       --config /freqtrade/user_data/config.stage-${STAGE:-dry}.json

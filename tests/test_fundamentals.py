@@ -127,3 +127,20 @@ def test_futures_list_kept_when_ranking_fails(tmp_path, monkeypatch):
     monkeypatch.setattr(fundamentals, "rank_established", lambda c, cfg: 1 / 0)
     assert fundamentals.run_fundamentals(cfg, now=NOW)
     assert json.loads((tmp_path / "pairlist_futures.json").read_text())["pairs"] == ["BTC/USDT:USDT"]
+
+
+def test_modes_with_many_coins_skip_the_quality_filter_but_not_the_exclusions(tmp_path, monkeypatch):
+    res = select_pairs(MARKETS, SYMBOLS, TICKERS, UNLOCKS, deep_merge(DEFAULTS, {}), NOW)
+    assert set(res["kept"]) < set(res["usable"])
+    assert not {"USDC", "WBTC"} & set(res["usable"])
+    assert not {s for s, why in res["report"].items() if "unlock 20" in why} & set(res["usable"])
+
+
+def test_mode_settings_reach_intel(tmp_path, monkeypatch):
+    from intel.settings import load_settings
+    (tmp_path / "config.profile-bold.json").write_text('{"intel": {"fundamentals": {"futures_max_pairs": 32}}}')
+    monkeypatch.setenv("PROFILE", "bold")
+    cfg = load_settings(tmp_path)
+    assert cfg["profile"] == "bold" and cfg["fundamentals"]["futures_max_pairs"] == 32
+    monkeypatch.setenv("PROFILE", "")
+    assert load_settings(tmp_path)["profile"] == "steady"

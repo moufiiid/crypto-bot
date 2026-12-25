@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -49,10 +50,11 @@ class FakeDP:
         return {"base": base, "quote": quote, "settle": "USDT", "symbol": pair}
 
     def get_pair_dataframe(self, pair, timeframe=None, candle_type=""):
-        return self.frames[(pair, timeframe)].copy()
+        key = (pair, timeframe, candle_type) if candle_type else (pair, timeframe)
+        return self.frames.get(key, pd.DataFrame()).copy()
 
     def current_whitelist(self):
-        return sorted({p for p, _ in self.frames})
+        return sorted({k[0] for k in self.frames})
 
 
 @pytest.fixture
@@ -60,7 +62,7 @@ def strat(tmp_path, monkeypatch):
     (tmp_path / "intel").mkdir()
     cfg = {"stake_currency": "USDT", "user_data_dir": str(tmp_path), "timeframe": "4h",
            "candle_type_def": "futures", "trading_mode": "futures", "runmode": RunMode.DRY_RUN,
-           "futures_bot": {"leverage": 5}}
+           "futures_bot": {"max_leverage": 50}}
     s = TrendFuturesStrategy(cfg)
     s.dp = FakeDP()
     s.wallets = SimpleNamespace(get_total_stake_amount=lambda: 1000.0)
@@ -73,12 +75,60 @@ def strat(tmp_path, monkeypatch):
 
 
 def test_leverage_is_capped(strat):
-    # config asks 5x, strategy ceiling is 2x, exchange allows 20x -> 2x
-    assert strat.leverage("SOL/USDT:USDT", NOW, 1, 1, 20, None, "long") == 2.0
-    # exchange only allows 1.5x -> 1.5x
-    assert strat.leverage("SOL/USDT:USDT", NOW, 1, 1, 1.5, None, "short") == 1.5
-    strat.fs["leverage"] = 1
-    assert strat.leverage("SOL/USDT:USDT", NOW, 1, 1, 20, None, "long") == 1.0
+    dist = {"v": 0.02}
+    strat.dp.get_analyzed_dataframe = lambda pair, tf: (pd.DataFrame({"stop_dist": [dist["v"]]}), None)
+    lev = lambda allowed=100: strat.leverage("SOL/USDT:USDT", NOW, 1, 1, allowed, None, "long")
+    assert lev() == 10.0  # config asks 50x, the code stops at 10x
+    assert lev(allowed=3.5) == 3.0  # Binance allows less for this coin
+    dist["v"] = 0.12
+    assert lev() == 5.0  # 12% stop: 5x is the most that keeps liquidation well beyond the stop
+    dist["v"] = 0.40
+    assert lev() == 1.0
+    strat.fs["max_leverage"], dist["v"] = 1, 0.02
+    assert lev() == 1.0
+
+
+@pytest.mark.parametrize("d", [0.02, 0.05, 0.08, 0.12, 0.2, 0.3, 0.4])
+def test_liquidation_is_always_beyond_the_stop(d):
+    lev = TrendFuturesStrategy.safe_leverage(d, 10)
+    assert lev == 1 or 1 / lev - 0.02 >= d * 1.24
+    assert d * lev < -TrendFuturesStrategy.stoploss  # the emergency floor never cuts in before the real stop
+
+
+def test_risk_grows_with_conviction(strat):
+    strat.fs.update(risk_per_trade=0.01, risk_high_conviction=0.03)
+    assert [strat.risk_for(f"breakout_long_c{i}") for i in (0, 1, 2)] == pytest.approx([0.01, 0.02, 0.03])
+    assert strat.risk_for("breakout_long") == strat.risk_for(None) == 0.01
+
+
+def test_conviction_points_use_only_known_data(strat):
+    days = pd.date_range("2026-01-01", periods=100, freq="1D", tz="UTC")
+    btc = pd.DataFrame({"date": days, "close": [100.0 + i for i in range(99)] + [1.0]})  # crash on the last day
+    last = days[-1]
+    df = pd.DataFrame({"date": [last, last + pd.Timedelta(hours=16), last + pd.Timedelta(hours=20)]})
+    fund = pd.DataFrame({"date": [last + pd.Timedelta(hours=8), last + pd.Timedelta(hours=20)], "open": [0.001, -0.005]})
+    out = strat.add_conviction(df.copy(), btc, fund)
+    # candle 1 closes 04:00: BTC still up, no funding yet. Candle 2 closes 20:00: the crash day is not closed,
+    # the 20:00 payment is not known; longs pay. Candle 3 closes 24:00: crash known, shorts pay on balance.
+    assert out["conv_long"].tolist() == [1, 1, 1] and out["conv_short"].tolist() == [0, 1, 1]
+    assert strat.add_conviction(df.copy(), None, None)["conv_long"].tolist() == [0, 0, 0]
+
+
+def test_signal_tag_carries_conviction(strat):
+    strat.fs.update(risk_per_trade=0.01, risk_high_conviction=0.03)
+    df = _analyze(strat, +1, btc_up=True)
+    assert df["enter_long"].iat[-1] == 1 and df["enter_tag"].iat[-1] == "breakout_long_c1"  # BTC up, no funding data
+    assert _analyze(strat, -1, btc_up=True)["enter_tag"].iat[-1] == "breakout_short_c0"
+
+
+def test_risk_modes_are_consistent():
+    ud = Path(__file__).resolve().parents[1] / "user_data"
+    for name, coins in {"steady": 10, "bold": 20, "max": 70}.items():
+        c = json.loads((ud / f"config.profile-{name}.json").read_text())
+        assert c["pairlists"][-1]["number_assets"] == coins
+        assert c["intel"]["fundamentals"]["futures_max_pairs"] >= coins and c["pairlists"][0]["number_assets"] >= coins
+        assert c["futures_bot"]["risk_per_trade"] <= c["futures_bot"]["risk_high_conviction"] <= 0.20
+        assert (ud / c["futures_bot"]["universe_history"]).exists()
 
 
 # ---------------------------------------------------------------- news per direction
@@ -181,7 +231,7 @@ def test_breakouts_both_ways(strat):
 def test_backtest_only_trades_coins_established_at_the_time(strat, tmp_path):
     coin = _coin_4h(+1)
     last = coin["date"].iat[-1]
-    f = tmp_path / "universe_history.json"
+    f = tmp_path / "universe_history_10.json"
     f.write_text(json.dumps({"2025-01-01": ["ALT"], f"{last - pd.Timedelta(days=3):%Y-%m-%d}": ["BTC"]}))
     assert _analyze(strat, +1, btc_up=True)["enter_long"].iat[-1] != 1  # ALT had dropped out
     f.write_text(json.dumps({"2025-01-01": ["BTC"], f"{last - pd.Timedelta(days=3):%Y-%m-%d}": ["ALT"]}))

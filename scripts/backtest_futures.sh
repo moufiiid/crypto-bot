@@ -1,21 +1,31 @@
 #!/usr/bin/env bash
 # Freqtrade backtest of the FUTURES bot, run on your server (needs a Binance-allowed region).
-#   bash scripts/backtest_futures.sh [timerange]        default: the last 4 years
+#   bash scripts/backtest_futures.sh [timerange] [steady|bold|max]
+# Default: the last 4 years, with the risk mode the bot uses now, starting with 100 USDT.
 # Fee 0.1% per side = 0.05% futures taker fee + 0.05% slippage allowance. Funding is included.
 #
-# The bot trades the 10 coins that were the most established AT THE TIME (user_data/universe_history.json,
-# Apr 2021 - Dec 2026), not today's winners. Coins that no longer trade on Binance (EOS, MATIC, LUNA)
-# cannot be downloaded any more and are left out; with them the 4-year result was +101%, without them +102%.
-# The stop only moves when a 4h candle closes, so finer candles (--timeframe-detail 1h) barely change it (+111%).
+# Each date trades the coins that were the most established AT THAT TIME (user_data/universe_history_*.json,
+# Apr 2021 - Dec 2026), not today's winners. Coins Binance has delisted since cannot be downloaded any more
+# and are skipped, so results differ a little from the README.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 TR="${1:-20221225-}"
-CFG="--config /freqtrade/user_data/config.futures.json --config /freqtrade/user_data/config.futures.backtest.json"
-PAIRS=$(jq -r '.exchange.pair_whitelist | join(" ")' user_data/config.futures.backtest.json)
-START=$(date -u -d "${TR%%-*} -60 days" +%Y%m%d)   # warm-up candles
-for MODE in "" "--prepend"; do   # newest candles first, then older ones missing from an earlier download
+MODE="${2:-$(grep '^PROFILE=' .env 2>/dev/null | cut -d= -f2)}"; MODE="${MODE:-steady}"
+UD=/freqtrade/user_data
+CFG="--config $UD/config.futures.json --config $UD/config.profile-$MODE.json --config $UD/config.futures.backtest.json"
+FROM="${TR%%-*}"
+# every coin that was in this mode's list during the period, plus BTC (needed for its trend)
+PAIRS=$(jq -r --arg from "${FROM:0:4}-${FROM:4:2}-${FROM:6:2}" '
+  to_entries | ([.[] | select(.key <= $from)] | .[-1:]) + [.[] | select(.key > $from)]
+  | [.[].value[]] + ["BTC"] | unique[] | . + "/USDT:USDT"' "user_data/$(jq -r .futures_bot.universe_history "user_data/config.profile-$MODE.json")")
+START=$(date -u -d "$FROM -60 days" +%Y%m%d)      # warm-up candles
+START_BTC=$(date -u -d "$FROM -300 days" +%Y%m%d)
+echo "mode $MODE, $(echo "$PAIRS" | wc -l) coins, from $FROM"
+for OLDER in "" "--prepend"; do   # newest candles first, then older ones missing from an earlier download
   docker compose run --rm --no-deps freqtrade-futures download-data $CFG \
-    --timeframes 4h --timerange "$START-" --pairs $PAIRS $MODE
+    --timeframes 4h --timerange "$START-" --pairs $PAIRS $OLDER
+  docker compose run --rm --no-deps freqtrade-futures download-data $CFG \
+    --timeframes 1d --timerange "$START_BTC-" --pairs BTC/USDT:USDT $OLDER
 done
 docker compose run --rm --no-deps freqtrade-futures backtesting $CFG \
-  --strategy TrendFuturesStrategy --timerange "$TR" --fee 0.001 --export trades --breakdown month
+  --strategy TrendFuturesStrategy --timerange "$TR" --fee 0.001 --pairs $PAIRS --export trades --breakdown month

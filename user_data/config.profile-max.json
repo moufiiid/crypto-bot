@@ -1,0 +1,45 @@
+{
+  "max_open_trades": 3,
+  "pairlists": [
+    {
+      "method": "RemotePairList",
+      "mode": "whitelist",
+      "processing_mode": "filter",
+      "pairlist_url": "file:///user_data/intel/pairlist_futures.json",
+      "number_assets": 115,
+      "refresh_period": 3600,
+      "keep_pairlist_on_failure": true
+    },
+    {
+      "method": "DelistFilter",
+      "max_days_from_now": 30
+    },
+    {
+      "method": "AgeFilter",
+      "min_days_listed": 180
+    },
+    {
+      "method": "SpreadFilter",
+      "max_spread_ratio": 0.002
+    },
+    {
+      "method": "OffsetFilter",
+      "offset": 0,
+      "number_assets": 70
+    }
+  ],
+  "futures_bot": {
+    "risk_per_trade": 0.1,
+    "risk_high_conviction": 0.2,
+    "max_leverage": 10.0,
+    "max_position_fraction": 0.6,
+    "daily_loss_limit": 0.2,
+    "universe_history": "universe_history_70.json"
+  },
+  "intel": {
+    "fundamentals": {
+      "futures_strict": false,
+      "futures_max_pairs": 110
+    }
+  }
+}

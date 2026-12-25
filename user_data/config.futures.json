@@ -1,6 +1,5 @@
 {
   "bot_name": "trend-futures",
-  "max_open_trades": 6,
   "stake_currency": "USDT",
   "stake_amount": "unlimited",
   "tradable_balance_ratio": 0.95,
@@ -46,34 +45,6 @@
       ".*(USDC|FDUSD|TUSD|DAI|USDP|BUSD|USDE|USD1|EUR|PAXG|XAUT)/.*"
     ]
   },
-  "pairlists": [
-    {
-      "method": "RemotePairList",
-      "mode": "whitelist",
-      "processing_mode": "filter",
-      "pairlist_url": "file:///user_data/intel/pairlist_futures.json",
-      "number_assets": 30,
-      "refresh_period": 3600,
-      "keep_pairlist_on_failure": true
-    },
-    {
-      "method": "DelistFilter",
-      "max_days_from_now": 30
-    },
-    {
-      "method": "AgeFilter",
-      "min_days_listed": 180
-    },
-    {
-      "method": "SpreadFilter",
-      "max_spread_ratio": 0.002
-    },
-    {
-      "method": "OffsetFilter",
-      "offset": 0,
-      "number_assets": 10
-    }
-  ],
   "intel": {
     "fundamentals": {
       "min_market_cap_usd": 300000000,
@@ -129,14 +100,9 @@
   "dataformat_ohlcv": "feather",
   "liquidation_buffer": 0.05,
   "futures_bot": {
-    "leverage": 1.0,
-    "max_leverage": 2.0,
-    "risk_per_trade": 0.01,
-    "max_position_fraction": 0.1667,
-    "daily_loss_limit": 0.1,
     "news_enabled": true,
     "news_stale_minutes": 120,
-    "news_block_when_stale": false,
-    "universe_history": "universe_history.json"
-  }
+    "news_block_when_stale": false
+  },
+  "max_open_trades": 6
 }

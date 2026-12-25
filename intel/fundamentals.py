@@ -93,6 +93,7 @@ def select_pairs(markets: list[dict], binance_symbols: list[dict], tickers: list
     kept: list[tuple[float, str]] = []
     report: dict[str, str] = {}
     seen: set[str] = set()
+    usable: list[str] = []  # tradable and not excluded outright, before the quality filters
     for m in markets:  # sorted by market cap desc -> first symbol wins on collisions
         sym = str(m.get("symbol", "")).upper()
         if not sym or sym in seen:
@@ -123,6 +124,7 @@ def select_pairs(markets: list[dict], binance_symbols: list[dict], tickers: list
             skip("wrapped/staked token"); continue
         if sym in upcoming_unlock:
             skip(upcoming_unlock[sym]); continue
+        usable.append(sym)
         if sym not in always:
             if mcap < f["min_market_cap_usd"]:
                 skip(f"market cap ${mcap/1e6:.0f}M < ${f['min_market_cap_usd']/1e6:.0f}M"); continue
@@ -140,7 +142,11 @@ def select_pairs(markets: list[dict], binance_symbols: list[dict], tickers: list
     pairs = [f"{s}/{quote}" for _, s in kept[:max_pairs]]
     for _, s in kept[max_pairs:]:
         report[s] = "skip: below top-N by Binance volume"
-    return {"pairs": pairs, "coins": coins_map, "report": report, "kept": [s for _, s in kept]}
+    return {"pairs": pairs, "coins": coins_map, "report": report, "kept": [s for _, s in kept], "usable": usable}
+
+
+def _source(cfg: dict) -> str:
+    return f"established coins, mode {cfg.get('profile', 'steady')}"
 
 
 def rank_established(coins: list[str], cfg: dict) -> list[str]:
@@ -149,7 +155,7 @@ def rank_established(coins: list[str], cfg: dict) -> list[str]:
     f, quote = cfg["fundamentals"], cfg.get("stake_currency", "USDT")
     sess = requests.Session()
     score: dict[str, float] = {}
-    for c in coins[:int(f.get("futures_candidates", 60))]:
+    for c in coins[:int(f.get("futures_candidates", 300))]:
         rows = _get(sess, f"{cfg['binance_public_api']}/klines",
                     {"symbol": f"{c}{quote}", "interval": "1d", "limit": 366}, cfg.get("http_timeout", 30))
         vols = [float(r[7]) for r in rows[:-1]]  # drop today's unfinished candle
@@ -186,7 +192,7 @@ def run_fundamentals(cfg: dict, now: datetime | None = None, force: bool = False
     last = parse_iso(existing.get("generated_at"))
     # a futures list made by an older version (or the bootstrap list) is replaced right away
     fut_src = str((read_json(out / "pairlist_futures.json", {}) or {}).get("source", ""))
-    if not force and fut_src.startswith("established") and existing.get("pairs") and last and now - last < timedelta(hours=cfg["fundamentals"]["refresh_hours"]):
+    if not force and fut_src.startswith(_source(cfg)) and existing.get("pairs") and last and now - last < timedelta(hours=cfg["fundamentals"]["refresh_hours"]):
         return None
     try:
         markets, symbols, tickers = fetch_inputs(cfg)
@@ -209,11 +215,12 @@ def run_fundamentals(cfg: dict, now: datetime | None = None, force: bool = False
     write_json_atomic(pl_path, {"pairs": res["pairs"], "refresh_period": 3600,
                                 "generated_at": iso(now), "source": "coingecko+binance"})
     try:
-        fut = rank_established(res["kept"], cfg)[:int(cfg["fundamentals"].get("futures_max_pairs", 14))]
+        coins = res["kept"] if cfg["fundamentals"].get("futures_strict", True) else res["usable"]
+        fut = rank_established(coins, cfg)[:int(cfg["fundamentals"].get("futures_max_pairs", 14))]
         if len(fut) < 5:
             raise ValueError(f"only {len(fut)} established coins")
         write_futures_pairlist(out, [f"{c}/{cfg.get('stake_currency', 'USDT')}" for c in fut], iso(now),
-                               "established: 1y median volume")
+                               _source(cfg))
     except Exception as e:  # noqa: BLE001
         log.error("futures ranking failed, keeping the previous futures list: %s: %s", type(e).__name__, e)
     write_json_atomic(out / "coins.json", res["coins"])

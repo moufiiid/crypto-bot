@@ -33,7 +33,7 @@ timedatectl set-ntp true || true
 echo "== 6/6 Bot files"
 if [ ! -f .env ]; then  # .env.example can be missing if the files were uploaded by drag-and-drop
   if [ -f .env.example ]; then cp .env.example .env
-  else printf 'COMPOSE_PROFILES=futures\nSTAGE=dry\nFUT_DB_SUFFIX=.v2.dryrun\n' > .env; fi
+  else printf 'COMPOSE_PROFILES=futures\nSTAGE=dry\nPROFILE=bold\nFUT_DB_SUFFIX=.v2.dryrun\n' > .env; fi
 fi
 if [ ! -f user_data/config.private.json ]; then
   cp user_data/config.private.example.json user_data/config.private.json
